@@ -1,0 +1,88 @@
+import React, { useCallback } from 'react';
+import { Pressable, StyleSheet, ViewStyle, StyleProp } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
+import { HitSlop, Motion } from '@/theme';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+export interface IconButtonProps {
+  /** The icon element (thin line icon) */
+  children: React.ReactNode;
+  onPress: () => void;
+  /** Set to true when rendered over video — adds a 36-pt circle of black at 35% opacity */
+  onVideo?: boolean;
+  disabled?: boolean;
+  style?: StyleProp<ViewStyle>;
+}
+
+export function IconButton({
+  children,
+  onPress,
+  onVideo = false,
+  disabled = false,
+  style,
+}: IconButtonProps) {
+  const opacity = useSharedValue(1);
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ scale: scale.value }],
+  }));
+
+  const handlePressIn = useCallback(() => {
+    if (disabled) return;
+    opacity.value = withTiming(0.6, { duration: Motion.fast });
+    scale.value = withTiming(0.98, { duration: Motion.fast });
+    void Haptics.selectionAsync();
+  }, [disabled, opacity, scale]);
+
+  const handlePressOut = useCallback(() => {
+    opacity.value = withTiming(1, { duration: Motion.fast });
+    scale.value = withTiming(1, { duration: Motion.fast });
+  }, [opacity, scale]);
+
+  return (
+    <AnimatedPressable
+      onPress={onPress}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      disabled={disabled}
+      hitSlop={HitSlop}
+      style={[
+        styles.base,
+        onVideo && styles.videoCircle,
+        disabled && styles.disabled,
+        animatedStyle,
+        style,
+      ]}
+    >
+      {children}
+    </AnimatedPressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  base: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 44,
+    minHeight: 44,
+  },
+  videoCircle: {
+    width: 36,
+    height: 36,
+    minWidth: 36,
+    minHeight: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  disabled: {
+    opacity: 0.4,
+  },
+});
