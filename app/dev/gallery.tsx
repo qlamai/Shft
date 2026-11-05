@@ -24,6 +24,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { Toast } from '@/components/Toast';
 import { SegmentedProgress } from '@/components/SegmentedProgress';
 import { CountdownText } from '@/components/CountdownText';
+import { getMyGroups } from '@/lib/api';
 import { Colors, Spacing } from '@/theme';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -43,6 +44,30 @@ export default function GalleryScreen() {
   const [toastVisible, setToastVisible] = useState(false);
   const [switch1, setSwitch1] = useState(false);
   const [switch2, setSwitch2] = useState(true);
+  const [backendLoading, setBackendLoading] = useState(false);
+  const [backendResult, setBackendResult] = useState<string | null>(null);
+  const [backendIsError, setBackendIsError] = useState(false);
+
+  const handleBackendCheck = async () => {
+    setBackendLoading(true);
+    setBackendResult(null);
+    try {
+      const groups = await getMyGroups();
+      setBackendIsError(false);
+      setBackendResult(
+        groups.length === 0
+          ? 'Connected. 0 groups found for current user.'
+          : `Connected. Found ${groups.length} group(s):\n` +
+              groups.map((g) => `• ${g.name} (${g.invite_code})`).join('\n'),
+      );
+    } catch (err: unknown) {
+      setBackendIsError(true);
+      const msg = err instanceof Error ? err.message : String(err);
+      setBackendResult(`Error: ${msg}`);
+    } finally {
+      setBackendLoading(false);
+    }
+  };
 
   // Target time: midnight tonight
   const midnight = new Date();
@@ -270,6 +295,33 @@ export default function GalleryScreen() {
           </View>
         </Section>
 
+        {/* ── 15. Backend Check ── */}
+        <Section title="Backend check (Supabase getMyGroups)">
+          <View style={galleryStyles.backendContainer}>
+            <PrimaryButton
+              label="Backend check"
+              loading={backendLoading}
+              onPress={handleBackendCheck}
+            />
+            {backendResult !== null && (
+              <View
+                style={[
+                  galleryStyles.backendResultBox,
+                  backendIsError && galleryStyles.backendResultBoxError,
+                ]}
+              >
+                <AppText
+                  variant="footnote"
+                  color={backendIsError ? 'secondary' : 'primary'}
+                  style={backendIsError ? { color: Colors.red } : undefined}
+                >
+                  {backendResult}
+                </AppText>
+              </View>
+            )}
+          </View>
+        </Section>
+
         <View style={{ height: 80 }} />
       </ScrollView>
 
@@ -343,5 +395,18 @@ const galleryStyles = StyleSheet.create({
     padding: Spacing.xl,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  backendContainer: {
+    gap: Spacing.m,
+  },
+  backendResultBox: {
+    backgroundColor: Colors.surface1,
+    borderRadius: 12,
+    padding: Spacing.l,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+  },
+  backendResultBoxError: {
+    borderColor: Colors.red,
   },
 });

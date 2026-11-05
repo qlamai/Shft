@@ -6,7 +6,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "types": "supabase gen types typescript --project-id aiqcxtixbbrmboowrxyg > src/types/database.ts"
   },
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",
@@ -39,6 +40,7 @@
   "devDependencies": {
     "@babel/core": "^7.25.0",
     "@types/react": "~19.3.0",
+    "supabase": "^2.122.1",
     "typescript": "~6.0.3"
   },
   "private": true
