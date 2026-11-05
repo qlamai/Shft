@@ -143,7 +143,7 @@ export default function TabsLayout() {
 const styles = StyleSheet.create({
   tabBar: {
     position: 'absolute',
-    backgroundColor: Platform.OS === 'ios' ? 'transparent' : 'rgba(0,0,0,0.85)',
+    backgroundColor: Platform.OS === 'ios' ? 'transparent' : '#000000',
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Colors.hairline,
     elevation: 0,
