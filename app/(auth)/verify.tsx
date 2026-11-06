@@ -1,23 +1,313 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  View,
+  StyleSheet,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
+  TouchableWithoutFeedback,
+  Keyboard,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import { Haptics } from '@/lib/haptics';
+
 import { AppText } from '@/components/AppText';
-import { EmptyState } from '@/components/EmptyState';
+import { TextButton } from '@/components/TextButton';
+import { Toast } from '@/components/Toast';
+import { supabase } from '@/lib/supabase';
+import { getMyProfile } from '@/lib/api';
 import { Colors, Spacing } from '@/theme';
 
+const CODE_LENGTH = 6;
+const RESEND_COOLDOWN_SEC = 30;
+
 export default function VerifyScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ email?: string }>();
+  const email = params.email ?? '';
+
+  const [code, setCode] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [countdown, setCountdown] = useState(RESEND_COOLDOWN_SEC);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
+  const shakeOffset = useSharedValue(0);
+
+  const animatedShakeStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: shakeOffset.value }],
+  }));
+
+  // Countdown timer for resend
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const interval = setInterval(() => {
+      setCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [countdown]);
+
+  const triggerShake = () => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    shakeOffset.value = withSequence(
+      withTiming(-12, { duration: 50 }),
+      withTiming(12, { duration: 50 }),
+      withTiming(-10, { duration: 50 }),
+      withTiming(10, { duration: 50 }),
+      withTiming(-6, { duration: 50 }),
+      withTiming(6, { duration: 50 }),
+      withTiming(0, { duration: 50 }),
+    );
+  };
+
+  const handleVerify = async (tokenToVerify: string) => {
+    if (loading) return;
+    setLoading(true);
+
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({
+        email,
+        token: tokenToVerify,
+        type: 'email',
+      });
+
+      if (error || !data.session) {
+        triggerShake();
+        setToastMessage(error?.message ?? 'Incorrect code. Try again.');
+        setCode('');
+        setLoading(false);
+        return;
+      }
+
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+
+      // Check if profile exists for this user
+      try {
+        const profile = await getMyProfile();
+        if (profile?.username) {
+          router.replace('/(tabs)');
+        } else {
+          router.replace('/(auth)/setup');
+        }
+      } catch {
+        // No profile exists yet -> proceed to profile setup
+        router.replace('/(auth)/setup');
+      }
+    } catch (err: unknown) {
+      triggerShake();
+      const msg = err instanceof Error ? err.message : 'Verification failed.';
+      setToastMessage(msg);
+      setCode('');
+      setLoading(false);
+    }
+  };
+
+  const handleCodeChange = (text: string) => {
+    const cleaned = text.replace(/[^0-9]/g, '').slice(0, CODE_LENGTH);
+    setCode(cleaned);
+
+    if (cleaned.length === CODE_LENGTH) {
+      void handleVerify(cleaned);
+    }
+  };
+
+  const handleResend = async () => {
+    if (countdown > 0) return;
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { shouldCreateUser: true },
+      });
+      if (error) {
+        setToastMessage(error.message);
+      } else {
+        setCountdown(RESEND_COOLDOWN_SEC);
+        setToastMessage('New code sent.');
+        setCode('');
+        inputRef.current?.focus();
+      }
+    } catch {
+      setToastMessage('Couldn’t resend code.');
+    }
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <AppText variant="largeTitle">Enter code</AppText>
-      </View>
-      <EmptyState message="Check your messages." />
+      <KeyboardAvoidingView
+        style={styles.keyboardView}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <TouchableWithoutFeedback onPress={() => inputRef.current?.focus()}>
+          <View style={styles.container}>
+            {/* Top Bar */}
+            <View style={styles.topBar}>
+              <TextButton
+                label="‹ Back"
+                onPress={() => router.back()}
+                style={styles.backButton}
+              />
+            </View>
+
+            {/* Content */}
+            <View style={styles.content}>
+              <View style={styles.header}>
+                <AppText variant="largeTitle" style={styles.title}>
+                  Enter code
+                </AppText>
+                <AppText variant="body" color="secondary" style={styles.subtitle}>
+                  Sent to {email}
+                </AppText>
+              </View>
+
+              {/* 6 Digit Boxes */}
+              <Animated.View style={[styles.boxesRow, animatedShakeStyle]}>
+                {Array.from({ length: CODE_LENGTH }).map((_, index) => {
+                  const digit = code[index] ?? '';
+                  const isCurrent = index === code.length;
+                  return (
+                    <View
+                      key={index}
+                      style={[
+                        styles.box,
+                        isCurrent && styles.boxActive,
+                        digit ? styles.boxFilled : null,
+                      ]}
+                    >
+                      <AppText variant="title" style={styles.boxText}>
+                        {digit}
+                      </AppText>
+                    </View>
+                  );
+                })}
+
+                {/* Hidden input overlay to capture keyboard and paste */}
+                <TextInput
+                  ref={inputRef}
+                  style={styles.hiddenInput}
+                  value={code}
+                  onChangeText={handleCodeChange}
+                  keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  maxLength={CODE_LENGTH}
+                  autoFocus
+                  editable={!loading}
+                />
+              </Animated.View>
+
+              {/* Resend button */}
+              <View style={styles.resendContainer}>
+                {countdown > 0 ? (
+                  <AppText variant="subhead" color="secondary" style={styles.timerText}>
+                    Resend code in 0:{countdown < 10 ? `0${countdown}` : countdown}
+                  </AppText>
+                ) : (
+                  <TextButton
+                    label="Resend code"
+                    onPress={handleResend}
+                  />
+                )}
+              </View>
+            </View>
+
+            <View style={{ height: Spacing.xl }} />
+          </View>
+        </TouchableWithoutFeedback>
+      </KeyboardAvoidingView>
+
+      <Toast
+        message={toastMessage ?? ''}
+        visible={toastMessage !== null}
+        onHide={() => setToastMessage(null)}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: Colors.black },
-  header: { paddingHorizontal: Spacing.xl, paddingTop: Spacing.m },
+  safe: {
+    flex: 1,
+    backgroundColor: Colors.black,
+  },
+  keyboardView: {
+    flex: 1,
+  },
+  container: {
+    flex: 1,
+    paddingHorizontal: Spacing.xl,
+    paddingBottom: Spacing.xl,
+  },
+  topBar: {
+    paddingTop: Spacing.s,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  backButton: {
+    paddingHorizontal: 0,
+    paddingVertical: Spacing.s,
+  },
+  content: {
+    flex: 1,
+    paddingTop: Spacing.xxl,
+    gap: Spacing.xxl,
+  },
+  header: {
+    gap: Spacing.xs,
+  },
+  title: {
+    letterSpacing: -0.8,
+  },
+  subtitle: {
+    lineHeight: 22,
+  },
+  boxesRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    position: 'relative',
+    marginTop: Spacing.m,
+  },
+  box: {
+    width: 48,
+    height: 58,
+    borderRadius: 12,
+    backgroundColor: Colors.surface1,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boxActive: {
+    borderColor: Colors.textPrimary,
+  },
+  boxFilled: {
+    backgroundColor: Colors.surface2,
+  },
+  boxText: {
+    fontSize: 24,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  hiddenInput: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0,
+    color: 'transparent',
+  },
+  resendContainer: {
+    alignItems: 'center',
+    paddingTop: Spacing.m,
+  },
+  timerText: {
+    fontVariant: ['tabular-nums'],
+  },
 });
-

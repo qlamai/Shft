@@ -13,7 +13,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import * as Haptics from 'expo-haptics';
+import { Haptics } from '@/lib/haptics';
 import { AppText } from './AppText';
 import { Colors, Motion, Radii, Spacing } from '@/theme';
 
@@ -50,7 +50,7 @@ export function HeroCard({
     if (!onPress) return;
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
-    void Haptics.selectionAsync();
+    void Haptics.selectionAsync().catch(() => {});
   }, [onPress, opacity, scale]);
 
   const handlePressOut = useCallback(() => {

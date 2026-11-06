@@ -5,7 +5,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import * as Haptics from 'expo-haptics';
+import { Haptics } from '@/lib/haptics';
 import { HitSlop, Motion } from '@/theme';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -39,7 +39,7 @@ export function IconButton({
     if (disabled) return;
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
-    void Haptics.selectionAsync();
+    void Haptics.selectionAsync().catch(() => {});
   }, [disabled, opacity, scale]);
 
   const handlePressOut = useCallback(() => {

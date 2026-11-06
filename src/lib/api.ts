@@ -85,12 +85,12 @@ export async function uploadAvatar(uri: string): Promise<string> {
   if (!user) raise('Not signed in.');
 
   const response = await fetch(uri);
-  const blob = await response.blob();
+  const arrayBuffer = await response.arrayBuffer();
   const path = `${user.id}/avatar.jpg`;
 
   const { error: uploadError } = await supabase.storage
     .from('avatars')
-    .upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+    .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: true });
 
   if (uploadError) raise(uploadError.message);
 

@@ -11,7 +11,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import * as Haptics from 'expo-haptics';
+import { Haptics } from '@/lib/haptics';
 import { AppText } from './AppText';
 import { Colors, Motion, Radii, Spacing } from '@/theme';
 
@@ -44,7 +44,7 @@ export function PrimaryButton({
     if (disabled || loading) return;
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
-    void Haptics.selectionAsync();
+    void Haptics.selectionAsync().catch(() => {});
   }, [disabled, loading, opacity, scale]);
 
   const handlePressOut = useCallback(() => {

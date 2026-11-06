@@ -1,7 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import React, { useEffect } from 'react';
 import { Platform } from 'react-native';
-import { Stack, SplashScreen } from 'expo-router';
+import { Stack, SplashScreen, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -14,6 +14,7 @@ import {
   Inter_600SemiBold,
   Inter_700Bold,
 } from '@expo-google-fonts/inter';
+import { supabase } from '@/lib/supabase';
 import { Colors } from '@/theme';
 
 // Keep splash screen visible while fonts load
@@ -27,6 +28,50 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+function AuthWatcher() {
+  const router = useRouter();
+  const segments = useSegments();
+
+  useEffect(() => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      const rootSegment = segments[0];
+
+      if (event === 'SIGNED_OUT' || !session) {
+        if (rootSegment !== '(auth)' && rootSegment !== 'dev') {
+          router.replace('/(auth)/welcome');
+        }
+        return;
+      }
+
+      if (event === 'SIGNED_IN') {
+        try {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('id, username')
+            .eq('id', session.user.id)
+            .single();
+
+          if (!profile?.username) {
+            router.replace('/(auth)/setup');
+          } else if (rootSegment === '(auth)') {
+            router.replace('/(tabs)');
+          }
+        } catch {
+          router.replace('/(auth)/setup');
+        }
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [segments, router]);
+
+  return null;
+}
 
 export default function RootLayout() {
   const isAndroid = Platform.OS === 'android';
@@ -58,6 +103,7 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <BottomSheetModalProvider>
             <StatusBar style="light" />
+            <AuthWatcher />
             <Stack
               screenOptions={{
                 headerShown: false,

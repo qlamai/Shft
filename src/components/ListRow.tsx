@@ -10,7 +10,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import * as Haptics from 'expo-haptics';
+import { Haptics } from '@/lib/haptics';
 import { AppText } from './AppText';
 import { Colors, Motion, Spacing } from '@/theme';
 
@@ -27,6 +27,7 @@ export interface ListRowProps {
   /** If true, do not render the bottom hairline separator */
   isLast?: boolean;
   left?: React.ReactNode;
+  destructive?: boolean;
 }
 
 export function ListRow({
@@ -39,6 +40,7 @@ export function ListRow({
   onPress,
   isLast = false,
   left,
+  destructive = false,
 }: ListRowProps) {
   const opacity = useSharedValue(1);
   const scale = useSharedValue(1);
@@ -52,7 +54,7 @@ export function ListRow({
     if (!onPress) return;
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
-    void Haptics.selectionAsync();
+    void Haptics.selectionAsync().catch(() => {});
   }, [onPress, opacity, scale]);
 
   const handlePressOut = useCallback(() => {
@@ -74,7 +76,10 @@ export function ListRow({
       {left && <View style={styles.leftSlot}>{left}</View>}
       <View style={styles.content}>
         <View style={styles.titleRow}>
-          <AppText variant="body" style={styles.title}>
+          <AppText
+            variant="body"
+            style={[styles.title, destructive && { color: Colors.red }]}
+          >
             {title}
           </AppText>
           <View style={styles.right}>

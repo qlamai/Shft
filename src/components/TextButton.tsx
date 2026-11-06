@@ -10,7 +10,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import * as Haptics from 'expo-haptics';
+import { Haptics } from '@/lib/haptics';
 import { AppText } from './AppText';
 import { Colors, Motion, Spacing } from '@/theme';
 
@@ -41,7 +41,7 @@ export function TextButton({
     if (disabled) return;
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
-    void Haptics.selectionAsync();
+    void Haptics.selectionAsync().catch(() => {});
   }, [disabled, opacity, scale]);
 
   const handlePressOut = useCallback(() => {
