@@ -127,15 +127,32 @@ export async function getGroup(groupId: string): Promise<Group> {
   return data;
 }
 
-export async function getGroupMembers(groupId: string): Promise<GroupMember[]> {
+export interface GroupMemberWithProfile extends GroupMember {
+  profile?: Profile | null;
+}
+
+export async function getGroupMembers(
+  groupId: string,
+): Promise<GroupMemberWithProfile[]> {
   const { data, error } = await supabase
     .from('group_members')
-    .select('*')
+    .select('*, profile:profiles(*)')
     .eq('group_id', groupId)
     .order('joined_at', { ascending: true });
 
   if (error) raise(error.message);
-  return data ?? [];
+  return (data as unknown as GroupMemberWithProfile[]) ?? [];
+}
+
+export async function getProfile(userId: string): Promise<Profile | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', userId)
+    .single();
+
+  if (error) return null;
+  return data;
 }
 
 export async function createGroup(params: {

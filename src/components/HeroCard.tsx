@@ -20,7 +20,7 @@ import { Colors, Motion, Radii, Spacing } from '@/theme';
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 export interface HeroCardProps {
-  imageUri: string;
+  imageUri?: string | null;
   overline?: string;
   title: string;
   footnote?: string;
@@ -61,12 +61,21 @@ export function HeroCard({
 
   const content = (
     <>
-      <Image
-        source={{ uri: imageUri }}
-        contentFit="cover"
-        transition={300}
-        style={StyleSheet.absoluteFill}
-      />
+      {imageUri ? (
+        <Image
+          source={{ uri: imageUri }}
+          contentFit="cover"
+          transition={300}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : (
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: Colors.surface2 },
+          ]}
+        />
+      )}
       {/* Dark scrim at the bottom */}
       <LinearGradient
         colors={['transparent', 'rgba(0,0,0,0.85)']}

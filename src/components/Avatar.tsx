@@ -11,9 +11,16 @@ export interface AvatarProps {
   name: string;
   size?: number;
   style?: StyleProp<ViewStyle>;
+  backgroundColor?: string;
 }
 
-export function Avatar({ uri, name, size = 36, style }: AvatarProps) {
+export function Avatar({
+  uri,
+  name,
+  size = 36,
+  style,
+  backgroundColor,
+}: AvatarProps) {
   const initial = name.trim().charAt(0).toUpperCase();
   const radius = size / 2;
 
@@ -42,6 +49,7 @@ export function Avatar({ uri, name, size = 36, style }: AvatarProps) {
       style={[
         styles.base,
         styles.placeholder,
+        backgroundColor ? { backgroundColor } : null,
         { width: size, height: size, borderRadius: radius },
         style,
       ]}

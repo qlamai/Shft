@@ -4,6 +4,7 @@ import {
   StyleSheet,
   ViewStyle,
   StyleProp,
+  ActivityIndicator,
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -19,6 +20,7 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 export interface DestructiveButtonProps {
   label: string;
   onPress: () => void;
+  loading?: boolean;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
 }
@@ -26,6 +28,7 @@ export interface DestructiveButtonProps {
 export function DestructiveButton({
   label,
   onPress,
+  loading = false,
   disabled = false,
   style,
 }: DestructiveButtonProps) {
@@ -38,11 +41,11 @@ export function DestructiveButton({
   }));
 
   const handlePressIn = useCallback(() => {
-    if (disabled) return;
+    if (disabled || loading) return;
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
     void Haptics.selectionAsync().catch(() => {});
-  }, [disabled, opacity, scale]);
+  }, [disabled, loading, opacity, scale]);
 
   const handlePressOut = useCallback(() => {
     opacity.value = withTiming(1, { duration: Motion.fast });
@@ -54,12 +57,16 @@ export function DestructiveButton({
       onPress={onPress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
-      disabled={disabled}
-      style={[styles.text, disabled && styles.disabled, animatedStyle, style]}
+      disabled={disabled || loading}
+      style={[styles.text, (disabled || loading) && styles.disabled, animatedStyle, style]}
     >
-      <AppText variant="subhead" style={{ color: Colors.red }}>
-        {label}
-      </AppText>
+      {loading ? (
+        <ActivityIndicator size="small" color={Colors.red} />
+      ) : (
+        <AppText variant="subhead" style={{ color: Colors.red }}>
+          {label}
+        </AppText>
+      )}
     </AnimatedPressable>
   );
 }
