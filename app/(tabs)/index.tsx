@@ -1,4 +1,4 @@
-import React, { useRef, useState, useMemo } from 'react';
+import React, { useRef, useState, useMemo, useEffect } from 'react';
 import {
   View,
   StyleSheet,
@@ -33,7 +33,8 @@ import {
   useGroupMembers,
 } from '@/hooks/useGroups';
 import { useGroupToday } from '@/hooks/useVlogs';
-import type { Group } from '@/lib/api';
+import { getGroupToday, type Group } from '@/lib/api';
+import { useAppStore } from '@/store/useAppStore';
 import { Colors, Spacing, Radii } from '@/theme';
 
 const MUTED_COLORS = [
@@ -131,6 +132,44 @@ export default function TodayScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
 
+  // Unseen reveal auto-open
+  const isPickSeen = useAppStore((state) => state.isPickSeen);
+  const hasAutoOpenedRef = useRef(false);
+
+  useEffect(() => {
+    if (hasAutoOpenedRef.current || !groups || groups.length === 0) return;
+
+    let isMounted = true;
+    const checkUnseenPicks = async () => {
+      for (const g of groups) {
+        try {
+          const today = await getGroupToday(g.id);
+          if (
+            isMounted &&
+            today?.pick_id &&
+            today.status === 'waiting' &&
+            !isPickSeen(today.pick_id)
+          ) {
+            hasAutoOpenedRef.current = true;
+            router.push({
+              pathname: '/reveal/[pickId]',
+              params: { pickId: today.pick_id },
+            });
+            break;
+          }
+        } catch {
+          // Ignore individual group error
+        }
+      }
+    };
+
+    void checkUnseenPicks();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [groups, isPickSeen, router]);
+
   // Sheets
   const createSheetRef = useRef<BottomSheetModal>(null);
   const inviteSheetRef = useRef<BottomSheetModal>(null);
@@ -153,6 +192,7 @@ export default function TodayScreen() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    hasAutoOpenedRef.current = false;
     await refetchGroups();
     setRefreshing(false);
   };

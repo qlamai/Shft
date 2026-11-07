@@ -200,6 +200,22 @@ export async function getGroupToday(groupId: string): Promise<GroupToday | null>
   return (data && data.length > 0) ? data[0] : null;
 }
 
+export type DailyPickDetail = DailyPick & {
+  groups: Group | null;
+  profiles: Profile | null;
+};
+
+export async function getDailyPick(pickId: string): Promise<DailyPickDetail> {
+  const { data, error } = await supabase
+    .from('daily_picks')
+    .select('*, groups(*), profiles(*)')
+    .eq('id', pickId)
+    .single();
+
+  if (error) raise(error.message);
+  return data as unknown as DailyPickDetail;
+}
+
 export async function getGroupVlogs(groupId: string): Promise<Vlog[]> {
   const { data, error } = await supabase
     .from('vlogs')

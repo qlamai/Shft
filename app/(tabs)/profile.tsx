@@ -76,6 +76,7 @@ export default function ProfileScreen() {
             value=""
             onPress={() => {
               void Haptics.selectionAsync().catch(() => {});
+              router.push('/settings' as never);
             }}
             isLast
           />

@@ -1,25 +1,373 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+// app/reveal/[pickId].tsx
+// Daily pick reveal screen (calm, pure black, line-by-line reveal)
+
+import React, { useEffect, useState, useRef, useMemo } from 'react';
+import {
+  View,
+  StyleSheet,
+  AccessibilityInfo,
+  ActivityIndicator,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withTiming,
+  withDelay,
+} from 'react-native-reanimated';
+import { createAudioPlayer } from 'expo-audio';
+
 import { AppText } from '@/components/AppText';
-import { EmptyState } from '@/components/EmptyState';
+import { Avatar } from '@/components/Avatar';
+import { PrimaryButton } from '@/components/PrimaryButton';
+import { TextButton } from '@/components/TextButton';
+import { Toast } from '@/components/Toast';
+import { Haptics } from '@/lib/haptics';
+
+import { useMyProfile } from '@/hooks/useProfile';
+import { useDailyPick } from '@/hooks/useVlogs';
+import { useAppStore } from '@/store/useAppStore';
 import { Colors, Spacing } from '@/theme';
 
 export default function RevealScreen() {
+  const router = useRouter();
   const { pickId } = useLocalSearchParams<{ pickId: string }>();
+
+  const { data: myProfile } = useMyProfile();
+  const { data: pick, isLoading } = useDailyPick(pickId ?? '');
+
+  const soundsEnabled = useAppStore((state) => state.soundsEnabled);
+  const markPickSeen = useAppStore((state) => state.markPickSeen);
+
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [reduceMotion, setReduceMotion] = useState(false);
+
+  // Mark pick as seen so it does not auto-open again
+  useEffect(() => {
+    if (pickId) {
+      markPickSeen(pickId);
+    }
+  }, [pickId, markPickSeen]);
+
+  // Check accessibility reduce motion setting
+  useEffect(() => {
+    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
+    const sub = AccessibilityInfo.addEventListener(
+      'reduceMotionChanged',
+      setReduceMotion,
+    );
+    return () => sub.remove();
+  }, []);
+
+  const isMe = pick?.user_id === myProfile?.id;
+  const groupName = pick?.groups?.name ?? 'Group';
+  const pickedProfile = pick?.profiles;
+  const pickedName = isMe ? 'you' : pickedProfile?.name ?? 'Someone';
+  const pickedAvatar = isMe
+    ? myProfile?.avatar_url
+    : pickedProfile?.avatar_url;
+
+  // Day of week in Asia/Kolkata timezone
+  const dayOfWeek = useMemo(() => {
+    if (!pick?.pick_date) return '';
+    const dateObj = new Date(`${pick.pick_date}T00:00:00`);
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      timeZone: 'Asia/Kolkata',
+    })
+      .format(dateObj)
+      .toUpperCase();
+  }, [pick?.pick_date]);
+
+  const overlineText = `${groupName.toUpperCase()} · ${dayOfWeek}`;
+
+  // Live countdown
+  const [timeLeft, setTimeLeft] = useState('00:00:00');
+
+  useEffect(() => {
+    if (!pick?.deadline) return;
+
+    const updateTimer = () => {
+      const deadlineMs = new Date(pick.deadline).getTime();
+      const nowMs = Date.now();
+      const diff = Math.max(0, deadlineMs - nowMs);
+
+      const hours = Math.floor(diff / 3600000);
+      const minutes = Math.floor((diff % 3600000) / 60000);
+      const seconds = Math.floor((diff % 60000) / 1000);
+
+      setTimeLeft(
+        `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`,
+      );
+    };
+
+    updateTimer();
+    const interval = setInterval(updateTimer, 1000);
+    return () => clearInterval(interval);
+  }, [pick?.deadline]);
+
+  // Animation values
+  const avatarOpacity = useSharedValue(0);
+  const avatarScale = useSharedValue(0.95);
+  const line1Opacity = useSharedValue(0);
+  const line2Opacity = useSharedValue(0);
+  const detailsOpacity = useSharedValue(0);
+
+  const hapticFiredRef = useRef(false);
+
+  useEffect(() => {
+    if (isLoading || !pick) return;
+
+    if (reduceMotion) {
+      // Skip animations if reduce motion is enabled
+      avatarOpacity.value = 1;
+      avatarScale.value = 1;
+      line1Opacity.value = 1;
+      line2Opacity.value = 1;
+      detailsOpacity.value = 1;
+
+      if (!hapticFiredRef.current) {
+        hapticFiredRef.current = true;
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      }
+      return;
+    }
+
+    // Line-by-line reveal sequence
+    // t = 0: Avatar & Line 1 ("Today,") fade in
+    avatarOpacity.value = withTiming(1, { duration: 350 });
+    avatarScale.value = withTiming(1, { duration: 350 });
+    line1Opacity.value = withTiming(1, { duration: 300 });
+
+    // t = 600 ms: Line 2 ("it's you." or "it's {Name}.") fades in
+    line2Opacity.value = withDelay(600, withTiming(1, { duration: 350 }));
+    detailsOpacity.value = withDelay(600, withTiming(1, { duration: 400 }));
+
+    const timer = setTimeout(() => {
+      if (!hapticFiredRef.current) {
+        hapticFiredRef.current = true;
+        // ONE rigid haptic as line 2 appears
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+
+        // Optional soft tone if enabled in settings
+        if (soundsEnabled) {
+          try {
+            const player = createAudioPlayer({
+              uri: 'https://cdn.freesound.org/previews/220/220170_4100837-lq.mp3',
+            });
+            player.play();
+          } catch {
+            // Fail silently
+          }
+        }
+      }
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [
+    isLoading,
+    pick,
+    reduceMotion,
+    soundsEnabled,
+    avatarOpacity,
+    avatarScale,
+    line1Opacity,
+    line2Opacity,
+    detailsOpacity,
+  ]);
+
+  // Reanimated styles (NO dependency arrays on native)
+  const animatedAvatarStyle = useAnimatedStyle(() => ({
+    opacity: avatarOpacity.value,
+    transform: [{ scale: avatarScale.value }],
+  }));
+
+  const animatedLine1Style = useAnimatedStyle(() => ({
+    opacity: line1Opacity.value,
+  }));
+
+  const animatedLine2Style = useAnimatedStyle(() => ({
+    opacity: line2Opacity.value,
+  }));
+
+  const animatedDetailsStyle = useAnimatedStyle(() => ({
+    opacity: detailsOpacity.value,
+  }));
+
+  if (isLoading || !pick) {
+    return (
+      <SafeAreaView style={styles.loadingContainer}>
+        <ActivityIndicator color={Colors.textSecondary} />
+      </SafeAreaView>
+    );
+  }
+
   return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <AppText variant="largeTitle">The pick</AppText>
+    <SafeAreaView style={styles.container}>
+      {/* Top Overline */}
+      <View style={styles.topBar}>
+        <AppText variant="caption" color="secondary" style={styles.overline}>
+          {overlineText}
+        </AppText>
       </View>
-      <EmptyState message={`Reveal for pick ${pickId ?? '—'}`} />
+
+      {/* Center Content */}
+      <View style={styles.centerSection}>
+        {/* Avatar with thin white ring */}
+        <Animated.View style={[styles.avatarWrapper, animatedAvatarStyle]}>
+          <View style={styles.avatarRing}>
+            <Avatar
+              uri={pickedAvatar ?? undefined}
+              name={pickedName}
+              size={84}
+            />
+          </View>
+        </Animated.View>
+
+        {/* Title: Line 1 + Line 2 */}
+        <View style={styles.titleBlock}>
+          <Animated.View style={animatedLine1Style}>
+            <AppText variant="largeTitle" color="secondary" style={styles.titleLine1}>
+              Today,
+            </AppText>
+          </Animated.View>
+          <Animated.View style={animatedLine2Style}>
+            <AppText variant="largeTitle" style={styles.titleLine2}>
+              {isMe ? "it's you." : `it's ${pickedName}.`}
+            </AppText>
+          </Animated.View>
+        </View>
+
+        {/* Countdown & Footnote */}
+        <Animated.View style={[styles.countdownBlock, animatedDetailsStyle]}>
+          {isMe ? (
+            <>
+              <AppText variant="largeTitle" style={styles.countdownText}>
+                {timeLeft}
+              </AppText>
+              <AppText variant="footnote" color="secondary" style={styles.footnote}>
+                left to film your day
+              </AppText>
+            </>
+          ) : (
+            <AppText variant="body" color="secondary" style={styles.otherNote}>
+              You’ll be told when their day is ready.
+            </AppText>
+          )}
+        </Animated.View>
+      </View>
+
+      {/* Action Buttons */}
+      <Animated.View style={[styles.bottomSection, animatedDetailsStyle]}>
+        {isMe ? (
+          <>
+            <PrimaryButton
+              label="Start Filming"
+              onPress={() => {
+                router.replace({
+                  pathname: '/record/[groupId]',
+                  params: { groupId: pick.group_id },
+                });
+              }}
+            />
+            <View style={styles.passButtonWrapper}>
+              <TextButton
+                label="Pass to someone else"
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setToastMessage('Pass feature coming in Stage 2.');
+                }}
+              />
+            </View>
+          </>
+        ) : (
+          <PrimaryButton
+            label="OK"
+            onPress={() => router.replace('/(tabs)')}
+          />
+        )}
+      </Animated.View>
+
+      <Toast
+        message={toastMessage ?? ''}
+        visible={!!toastMessage}
+        onHide={() => setToastMessage(null)}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: Colors.black },
-  header: { paddingHorizontal: Spacing.xl, paddingTop: Spacing.m },
+  container: {
+    flex: 1,
+    backgroundColor: Colors.black,
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.l,
+  },
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: Colors.black,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topBar: {
+    alignItems: 'center',
+    paddingTop: Spacing.m,
+  },
+  overline: {
+    letterSpacing: 1.2,
+    textAlign: 'center',
+  },
+  centerSection: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarWrapper: {
+    marginBottom: Spacing.xl,
+  },
+  avatarRing: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: 1.5,
+    borderColor: Colors.textPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  titleBlock: {
+    alignItems: 'center',
+    marginBottom: Spacing.xxl,
+  },
+  titleLine1: {
+    textAlign: 'center',
+  },
+  titleLine2: {
+    textAlign: 'center',
+  },
+  countdownBlock: {
+    alignItems: 'center',
+  },
+  countdownText: {
+    fontVariant: ['tabular-nums'],
+    letterSpacing: 1.5,
+    marginBottom: Spacing.xs,
+  },
+  footnote: {
+    textAlign: 'center',
+  },
+  otherNote: {
+    textAlign: 'center',
+    maxWidth: 260,
+  },
+  bottomSection: {
+    width: '100%',
+    paddingBottom: Spacing.m,
+  },
+  passButtonWrapper: {
+    marginTop: Spacing.s,
+    alignItems: 'center',
+  },
 });
-

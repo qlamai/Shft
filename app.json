@@ -35,8 +35,18 @@
           "cameraPermission": "To film your day when it's your turn.",
           "microphonePermission": "To record audio when filming your day."
         }
+      ],
+      "expo-audio",
+      [
+        "expo-notifications",
+        {
+          "color": "#FF9F0A"
+        }
       ]
     ],
+    "notification": {
+      "color": "#FF9F0A"
+    },
     "scheme": "shft",
     "experiments": {
       "typedRoutes": true

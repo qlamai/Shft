@@ -5,6 +5,7 @@ import {
   getVlog,
   getVlogClips,
   getSignedClipUrls,
+  getDailyPick,
   addClipRow,
   deleteClip,
   postVlog,
@@ -17,9 +18,18 @@ export const vlogKeys = {
   detail: (id: string) => ['vlogs', id] as const,
   clips: (pickId: string) => ['vlogs', 'clips', pickId] as const,
   signedUrls: (pickId: string) => ['vlogs', 'clips', pickId, 'signed'] as const,
+  pick: (pickId: string) => ['picks', pickId] as const,
 };
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
+
+export function useDailyPick(pickId: string) {
+  return useQuery({
+    queryKey: vlogKeys.pick(pickId),
+    queryFn: () => getDailyPick(pickId),
+    enabled: !!pickId,
+  });
+}
 
 export function useGroupToday(groupId: string) {
   return useQuery({

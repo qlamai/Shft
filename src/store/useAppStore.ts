@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 interface AppState {
   joinIntent: boolean;
@@ -8,20 +10,48 @@ interface AppState {
   notificationsAgreed: boolean;
   setNotificationsAgreed: (agreed: boolean) => void;
   resetOnboardingFlags: () => void;
+
+  // Sounds setting (off by default)
+  soundsEnabled: boolean;
+  setSoundsEnabled: (enabled: boolean) => void;
+
+  // Seen reveals (each reveal plays once per pickId)
+  seenPickIds: string[];
+  markPickSeen: (pickId: string) => void;
+  isPickSeen: (pickId: string) => boolean;
 }
 
-export const useAppStore = create<AppState>((set) => ({
-  joinIntent: false,
-  setJoinIntent: (intent) => set({ joinIntent: intent }),
-  cameraAgreed: false,
-  setCameraAgreed: (agreed) => set({ cameraAgreed: agreed }),
-  notificationsAgreed: false,
-  setNotificationsAgreed: (agreed) => set({ notificationsAgreed: agreed }),
-  resetOnboardingFlags: () =>
-    set({
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
       joinIntent: false,
+      setJoinIntent: (intent) => set({ joinIntent: intent }),
       cameraAgreed: false,
+      setCameraAgreed: (agreed) => set({ cameraAgreed: agreed }),
       notificationsAgreed: false,
-    }),
-}));
+      setNotificationsAgreed: (agreed) => set({ notificationsAgreed: agreed }),
+      resetOnboardingFlags: () =>
+        set({
+          joinIntent: false,
+          cameraAgreed: false,
+          notificationsAgreed: false,
+        }),
 
+      soundsEnabled: false,
+      setSoundsEnabled: (enabled) => set({ soundsEnabled: enabled }),
+
+      seenPickIds: [],
+      markPickSeen: (pickId) => {
+        const current = get().seenPickIds;
+        if (!current.includes(pickId)) {
+          set({ seenPickIds: [...current, pickId] });
+        }
+      },
+      isPickSeen: (pickId) => get().seenPickIds.includes(pickId),
+    }),
+    {
+      name: 'shft-app-store',
+      storage: createJSONStorage(() => AsyncStorage),
+    },
+  ),
+);

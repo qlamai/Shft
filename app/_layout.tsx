@@ -15,6 +15,7 @@ import {
   Inter_700Bold,
 } from '@expo-google-fonts/inter';
 import { supabase } from '@/lib/supabase';
+import { syncPushToken, setupNotificationListeners } from '@/lib/notifications';
 import { Colors } from '@/theme';
 
 // Keep splash screen visible while fonts load
@@ -34,6 +35,12 @@ function AuthWatcher() {
   const segments = useSegments();
 
   useEffect(() => {
+    // Setup push notification listener for deep links
+    const cleanupNotifications = setupNotificationListeners(router);
+
+    // Sync token on mount if signed in & agreed
+    void syncPushToken();
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
@@ -47,6 +54,7 @@ function AuthWatcher() {
       }
 
       if (event === 'SIGNED_IN') {
+        void syncPushToken();
         try {
           const { data: profile } = await supabase
             .from('profiles')
@@ -66,6 +74,7 @@ function AuthWatcher() {
     });
 
     return () => {
+      cleanupNotifications();
       subscription.unsubscribe();
     };
   }, [segments, router]);
