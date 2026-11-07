@@ -27,7 +27,15 @@
     },
     "plugins": [
       "expo-router",
-      "expo-font"
+      "expo-font",
+      "expo-video",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "To film your day when it's your turn.",
+          "microphonePermission": "To record audio when filming your day."
+        }
+      ]
     ],
     "scheme": "shft",
     "experiments": {
