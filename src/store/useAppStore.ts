@@ -9,6 +9,8 @@ interface AppState {
   setCameraAgreed: (agreed: boolean) => void;
   notificationsAgreed: boolean;
   setNotificationsAgreed: (agreed: boolean) => void;
+  guidelinesAgreed: boolean;
+  setGuidelinesAgreed: (agreed: boolean) => void;
   resetOnboardingFlags: () => void;
 
   // Sounds setting (off by default)
@@ -30,11 +32,14 @@ export const useAppStore = create<AppState>()(
       setCameraAgreed: (agreed) => set({ cameraAgreed: agreed }),
       notificationsAgreed: false,
       setNotificationsAgreed: (agreed) => set({ notificationsAgreed: agreed }),
+      guidelinesAgreed: false,
+      setGuidelinesAgreed: (agreed) => set({ guidelinesAgreed: agreed }),
       resetOnboardingFlags: () =>
         set({
           joinIntent: false,
           cameraAgreed: false,
           notificationsAgreed: false,
+          guidelinesAgreed: false,
         }),
 
       soundsEnabled: false,

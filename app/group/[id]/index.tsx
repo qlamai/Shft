@@ -24,10 +24,12 @@ import { Skeleton } from '@/components/Skeleton';
 import { LiveDot } from '@/components/LiveDot';
 import { InviteSheet } from '@/components/InviteSheet';
 import { Toast } from '@/components/Toast';
+import { ReportSheet, ReportTarget } from '@/components/ReportSheet';
+import { ModerationActionSheet, ModerationTarget } from '@/components/ModerationActionSheet';
 import { Haptics } from '@/lib/haptics';
 
 import { useGroup, useGroupMembers, useGroupDays } from '@/hooks/useGroups';
-import { useGetBlocked } from '@/hooks/useSocial';
+import { useGetBlocked, useBlockUser } from '@/hooks/useSocial';
 import { useMyProfile } from '@/hooks/useProfile';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -75,6 +77,34 @@ export default function GroupScreen() {
   const [activeTab, setActiveTab] = useState<TabSelection>('days');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const inviteSheetRef = useRef<BottomSheetModal>(null);
+  const moderationSheetRef = useRef<BottomSheetModal>(null);
+  const reportSheetRef = useRef<BottomSheetModal>(null);
+
+  const [moderationTarget, setModerationTarget] = useState<ModerationTarget | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+
+  const blockMutation = useBlockUser();
+
+  const handleModerationReportPress = () => {
+    if (!moderationTarget) return;
+    setReportTarget({
+      type: moderationTarget.type,
+      id: moderationTarget.id,
+      reportedUserId: moderationTarget.reportedUserId,
+      name: moderationTarget.userName,
+    });
+    reportSheetRef.current?.present();
+  };
+
+  const handleModerationBlockPress = async (target: ModerationTarget) => {
+    if (!target.reportedUserId) return;
+    try {
+      await blockMutation.mutateAsync(target.reportedUserId);
+      setToastMessage(`${target.userName ?? 'Member'} blocked.`);
+    } catch {
+      setToastMessage('Couldn’t block member.');
+    }
+  };
 
   const memberCount = members?.length ?? 0;
   const unfilmedCount = Math.max(1, memberCount > 1 ? memberCount - 1 : 1);
@@ -353,22 +383,41 @@ export default function GroupScreen() {
               <Skeleton width="100%" height={120} borderRadius={12} />
             ) : (
               <GroupedList>
-                {members?.map((m, idx) => (
-                  <ListRow
-                    key={m.user_id}
-                    left={
-                      <Avatar
-                        uri={m.profile?.avatar_url ?? undefined}
-                        name={m.profile?.name ?? 'Member'}
-                        size={36}
-                      />
-                    }
-                    title={m.profile?.name ?? 'Member'}
-                    subtitle={`@${m.profile?.username ?? 'user'}`}
-                    value={m.role === 'owner' ? 'Owner' : ''}
-                    isLast={idx === members.length - 1}
-                  />
-                ))}
+                {members?.map((m, idx) => {
+                  const isMe = m.user_id === myProfile?.id;
+                  const memberName = m.profile?.name ?? 'Member';
+                  return (
+                    <ListRow
+                      key={m.user_id}
+                      left={
+                        <Avatar
+                          uri={m.profile?.avatar_url ?? undefined}
+                          name={memberName}
+                          size={36}
+                        />
+                      }
+                      title={memberName}
+                      subtitle={`@${m.profile?.username ?? 'user'}`}
+                      value={m.role === 'owner' ? 'Owner' : ''}
+                      showChevron={!isMe}
+                      onPress={
+                        !isMe
+                          ? () => {
+                              void Haptics.selectionAsync().catch(() => {});
+                              setModerationTarget({
+                                type: 'user',
+                                id: m.user_id,
+                                reportedUserId: m.user_id,
+                                userName: memberName,
+                              });
+                              moderationSheetRef.current?.present();
+                            }
+                          : undefined
+                      }
+                      isLast={idx === members.length - 1}
+                    />
+                  );
+                })}
               </GroupedList>
             )}
           </View>
@@ -385,6 +434,22 @@ export default function GroupScreen() {
           inviteCode={group.invite_code}
         />
       )}
+
+      {/* ─── MODERATION ACTION SHEET ───────────────────────────────────────── */}
+      <ModerationActionSheet
+        ref={moderationSheetRef}
+        target={moderationTarget}
+        onReportPress={handleModerationReportPress}
+        onBlockPress={handleModerationBlockPress}
+      />
+
+      {/* ─── REPORT SHEET ─────────────────────────────────────────────────── */}
+      <ReportSheet
+        ref={reportSheetRef}
+        target={reportTarget}
+        onSuccess={(msg) => setToastMessage(msg)}
+        onError={(err) => setToastMessage(err)}
+      />
 
       {toastMessage ? (
         <Toast

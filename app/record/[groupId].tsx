@@ -37,11 +37,13 @@ import { IconButton } from '@/components/IconButton';
 import { SegmentedProgress } from '@/components/SegmentedProgress';
 import { Sheet } from '@/components/Sheet';
 import { Toast } from '@/components/Toast';
+import { CommunityGuidelinesSheet } from '@/components/CommunityGuidelinesSheet';
 import { Haptics } from '@/lib/haptics';
 
 import { useMyProfile } from '@/hooks/useProfile';
 import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
+import { useAppStore } from '@/store/useAppStore';
 import { postVlog, notifyVlogPosted, deleteClip } from '@/lib/api';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -163,6 +165,9 @@ export default function RecordScreen() {
   const [isPosting, setIsPosting] = useState(false);
 
   const deleteSheetRef = useRef<BottomSheetModal>(null);
+  const guidelinesSheetRef = useRef<BottomSheetModal>(null);
+  const guidelinesAgreed = useAppStore((state) => state.guidelinesAgreed);
+  const setGuidelinesAgreed = useAppStore((state) => state.setGuidelinesAgreed);
 
   // Auto-process queue and clean missing files on mount
   useEffect(() => {
@@ -434,9 +439,21 @@ export default function RecordScreen() {
 
   // ─── Post Vlog ───────────────────────────────────────────────────────────────
 
+  const handleGuidelinesAgree = () => {
+    setGuidelinesAgreed(true);
+    setTimeout(() => {
+      void handlePostVlog();
+    }, 150);
+  };
+
   const handlePostVlog = async () => {
     if (totalClipCount === 0) {
       setToastMessage('Film at least one moment first.');
+      return;
+    }
+
+    if (!guidelinesAgreed) {
+      guidelinesSheetRef.current?.present();
       return;
     }
 
@@ -829,6 +846,12 @@ export default function RecordScreen() {
           </View>
         </View>
       </Sheet>
+
+      {/* ─── COMMUNITY GUIDELINES SHEET (FIRST POST GATE) ─────────────── */}
+      <CommunityGuidelinesSheet
+        ref={guidelinesSheetRef}
+        onAgree={handleGuidelinesAgree}
+      />
 
       <Toast
         message={toastMessage ?? ''}

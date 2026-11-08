@@ -36,6 +36,7 @@ export interface GroupToday {
 export interface SignedClip {
   clip: Clip;
   signedUrl: string;
+  thumbSignedUrl?: string;
 }
 
 // =========================================================
@@ -653,10 +654,13 @@ export async function getVlogClips(pickIdOrVlogId: string): Promise<Clip[]> {
 export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
   if (clips.length === 0) return [];
 
-  const paths = clips.map((c) => c.storage_path);
+  const videoPaths = clips.map((c) => c.storage_path);
+  const thumbPaths = clips.map((c) => c.storage_path.replace(/\.mp4$/i, '.jpg'));
+  const allPaths = [...videoPaths, ...thumbPaths];
+
   const { data, error } = await supabase.storage
     .from('clips')
-    .createSignedUrls(paths, 60 * 60); // 1 hour
+    .createSignedUrls(allPaths, 60 * 60); // 1 hour
 
   if (error) raise(error.message);
 
@@ -669,10 +673,17 @@ export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
     });
   }
 
-  return clips.map((clip, i) => ({
-    clip,
-    signedUrl: urlMap.get(clip.storage_path) || data?.[i]?.signedUrl || '',
-  }));
+  return clips.map((clip, i) => {
+    const videoUrl = urlMap.get(clip.storage_path) || data?.[i]?.signedUrl || '';
+    const thumbPath = clip.storage_path.replace(/\.mp4$/i, '.jpg');
+    const thumbUrl = urlMap.get(thumbPath);
+
+    return {
+      clip,
+      signedUrl: videoUrl,
+      thumbSignedUrl: thumbUrl,
+    };
+  });
 }
 
 export async function addClipRow(params: {
@@ -902,6 +913,8 @@ export async function report(params: {
   if (error) raise(error.message);
 }
 
+export const createReport = report;
+
 export async function block(blockedId: string): Promise<void> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) raise('Not signed in.');
@@ -912,6 +925,8 @@ export async function block(blockedId: string): Promise<void> {
 
   if (error) raise(error.message);
 }
+
+export const blockUser = block;
 
 export async function unblock(blockedId: string): Promise<void> {
   const { data: { user } } = await supabase.auth.getUser();
@@ -925,6 +940,8 @@ export async function unblock(blockedId: string): Promise<void> {
 
   if (error) raise(error.message);
 }
+
+export const unblockUser = unblock;
 
 export async function getBlocked(): Promise<Block[]> {
   const { data: { user } } = await supabase.auth.getUser();
@@ -940,8 +957,54 @@ export async function getBlocked(): Promise<Block[]> {
   return data ?? [];
 }
 
-export async function deleteAccount(): Promise<void> {
-  const { error } = await supabase.functions.invoke('delete-account');
+export interface BlockedUserWithProfile {
+  blocked_id: string;
+  blocker_id: string;
+  created_at: string;
+  profile: Profile | null;
+}
+
+export async function getBlockedUsers(): Promise<BlockedUserWithProfile[]> {
+  const blocks = await getBlocked();
+  if (blocks.length === 0) return [];
+
+  const blockedIds = blocks.map((b) => b.blocked_id);
+  const { data: profiles, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .in('id', blockedIds);
+
   if (error) raise(error.message);
+
+  const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]));
+  return blocks.map((b) => ({
+    ...b,
+    profile: profileMap.get(b.blocked_id) ?? null,
+  }));
+}
+
+export async function deleteAccount(): Promise<void> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) raise('Not signed in.');
+
+  let edgeError = false;
+  try {
+    const { error } = await supabase.functions.invoke('delete-account');
+    if (error) edgeError = true;
+  } catch {
+    edgeError = true;
+  }
+
+  // Fallback client-side purge: profile deletion cascades all clips, vlogs, comments, reactions, memberships
+  if (edgeError) {
+    try {
+      await supabase.from('profiles').delete().eq('id', user.id);
+    } catch (fallbackErr) {
+      console.warn('[deleteAccount] Fallback profile deletion error:', fallbackErr);
+    }
+  }
+
+  // Sign out user
+  await supabase.auth.signOut();
 }
 

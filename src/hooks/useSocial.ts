@@ -12,6 +12,7 @@ import {
   block,
   unblock,
   getBlocked,
+  getBlockedUsers,
   deleteAccount,
 } from '@/lib/api';
 
@@ -23,6 +24,7 @@ export const socialKeys = {
 
 export const moderationKeys = {
   blocked: ['moderation', 'blocked'] as const,
+  blockedUsers: ['moderation', 'blockedUsers'] as const,
 };
 
 // ─── Reactions ───────────────────────────────────────────────────────────────
@@ -118,6 +120,13 @@ export function useGetBlocked() {
   });
 }
 
+export function useBlockedUsers() {
+  return useQuery({
+    queryKey: moderationKeys.blockedUsers,
+    queryFn: getBlockedUsers,
+  });
+}
+
 export function useReport() {
   return useMutation({
     mutationFn: (params: {
@@ -129,15 +138,24 @@ export function useReport() {
   });
 }
 
+export const useCreateReport = useReport;
+
 export function useBlock() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (blockedId: string) => block(blockedId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: moderationKeys.blocked });
+      void qc.invalidateQueries({ queryKey: moderationKeys.blockedUsers });
+      void qc.invalidateQueries({ queryKey: ['vlogs'] });
+      void qc.invalidateQueries({ queryKey: ['groups'] });
+      void qc.invalidateQueries({ queryKey: ['members'] });
+      void qc.invalidateQueries({ queryKey: ['groupDays'] });
     },
   });
 }
+
+export const useBlockUser = useBlock;
 
 export function useUnblock() {
   const qc = useQueryClient();
@@ -145,9 +163,16 @@ export function useUnblock() {
     mutationFn: (blockedId: string) => unblock(blockedId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: moderationKeys.blocked });
+      void qc.invalidateQueries({ queryKey: moderationKeys.blockedUsers });
+      void qc.invalidateQueries({ queryKey: ['vlogs'] });
+      void qc.invalidateQueries({ queryKey: ['groups'] });
+      void qc.invalidateQueries({ queryKey: ['members'] });
+      void qc.invalidateQueries({ queryKey: ['groupDays'] });
     },
   });
 }
+
+export const useUnblockUser = useUnblock;
 
 export function useDeleteAccount() {
   return useMutation({

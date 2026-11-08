@@ -16,4 +16,7 @@ export * from './Toast';
 export * from './SegmentedProgress';
 export * from './CountdownText';
 export * from './InviteSheet';
+export * from './ReportSheet';
+export * from './CommunityGuidelinesSheet';
+export * from './ModerationActionSheet';
 

@@ -28,6 +28,7 @@ import {
 } from 'react-native-gesture-handler';
 import { BottomSheetModal, BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import { BlurView } from 'expo-blur';
+import { Image } from 'expo-image';
 import { Feather, Ionicons } from '@expo/vector-icons';
 
 import { AppText } from '@/components/AppText';
@@ -38,6 +39,8 @@ import { SegmentedProgress } from '@/components/SegmentedProgress';
 import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
+import { ReportSheet, ReportTarget } from '@/components/ReportSheet';
+import { ModerationActionSheet, ModerationTarget } from '@/components/ModerationActionSheet';
 import { Haptics } from '@/lib/haptics';
 import { supabase } from '@/lib/supabase';
 
@@ -53,6 +56,7 @@ import {
   useViewers,
   useMarkViewed,
   useGetBlocked,
+  useBlockUser,
 } from '@/hooks/useSocial';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -115,7 +119,14 @@ export default function VlogScreen() {
   const commentsSheetRef = useRef<BottomSheetModal>(null);
   const viewersSheetRef = useRef<BottomSheetModal>(null);
   const deleteCommentSheetRef = useRef<BottomSheetModal>(null);
+  const moderationSheetRef = useRef<BottomSheetModal>(null);
+  const reportSheetRef = useRef<BottomSheetModal>(null);
+
   const [selectedCommentIdToDelete, setSelectedCommentIdToDelete] = useState<string | null>(null);
+  const [moderationTarget, setModerationTarget] = useState<ModerationTarget | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+
+  const blockMutation = useBlockUser();
 
   // Comment input state
   const [newCommentText, setNewCommentText] = useState('');
@@ -266,12 +277,17 @@ export default function VlogScreen() {
     };
   }, [currentClipUrl, player, isEnded]);
 
-  // Track progress & auto-advance
+  // Track progress & auto-advance (with buffering guard)
   useEffect(() => {
     if (isEnded || clipList.length === 0) return;
 
     const interval = setInterval(() => {
       try {
+        // Buffering guard: do not advance timer or auto-advance until the video is actually ready or playing
+        const isReadyOrPlaying =
+          player.status === 'readyToPlay' || player.playing || player.currentTime > 0.05;
+        if (!isReadyOrPlaying) return;
+
         const cur = player.currentTime;
         const dur = player.duration;
         if (dur > 0) {
@@ -414,6 +430,42 @@ export default function VlogScreen() {
     }
   };
 
+  // ─── Moderation Actions ─────────────────────────────────────────────────────
+  const handleOpenVlogModeration = () => {
+    void Haptics.selectionAsync().catch(() => {});
+    setModerationTarget({
+      type: 'vlog',
+      id: actualVlogId,
+      reportedUserId: vlog?.user_id,
+      userName: vlog?.profiles?.name ?? 'Friend',
+    });
+    moderationSheetRef.current?.present();
+  };
+
+  const handleModerationReportPress = () => {
+    if (!moderationTarget) return;
+    setReportTarget({
+      type: moderationTarget.type,
+      id: moderationTarget.id,
+      reportedUserId: moderationTarget.reportedUserId,
+      name: moderationTarget.userName,
+    });
+    reportSheetRef.current?.present();
+  };
+
+  const handleModerationBlockPress = async (target: ModerationTarget) => {
+    if (!target.reportedUserId) return;
+    try {
+      await blockMutation.mutateAsync(target.reportedUserId);
+      setToastMessage(`${target.userName ?? 'User'} blocked.`);
+      if (target.type === 'vlog') {
+        setTimeout(() => router.back(), 300);
+      }
+    } catch {
+      setToastMessage('Couldn’t block user.');
+    }
+  };
+
   // ─── Time Formatting ───────────────────────────────────────────────────────
   const filmedTimeText = useMemo(() => {
     if (!currentClipItem?.clip?.recorded_at) return '';
@@ -459,8 +511,15 @@ export default function VlogScreen() {
 
   return (
     <GestureHandlerRootView style={styles.root}>
-      {/* ─── FULL-SCREEN VIDEO PLAYER ─────────────────────────────────────── */}
+      {/* ─── FULL-SCREEN VIDEO PLAYER & BUFFERING BACKDROP ────────────────── */}
       <View style={StyleSheet.absoluteFill}>
+        {currentClipItem?.thumbSignedUrl ? (
+          <Image
+            source={{ uri: currentClipItem.thumbSignedUrl }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+          />
+        ) : null}
         <VideoView
           player={player}
           style={StyleSheet.absoluteFill}
@@ -522,7 +581,7 @@ export default function VlogScreen() {
                   </View>
                 </View>
 
-                {/* Right Header: "Seen by" (for author) + Close */}
+                {/* Right Header: "Seen by" (for author) + "…" (for viewer) + Close */}
                 <View style={styles.headerRight}>
                   {isMe ? (
                     <Pressable
@@ -537,7 +596,11 @@ export default function VlogScreen() {
                         {viewers.length}
                       </AppText>
                     </Pressable>
-                  ) : null}
+                  ) : (
+                    <IconButton onPress={handleOpenVlogModeration}>
+                      <Feather name="more-horizontal" size={20} color={Colors.textPrimary} />
+                    </IconButton>
+                  )}
 
                   <IconButton onPress={() => router.back()}>
                     <AppText variant="headline" style={styles.closeIcon}>✕</AppText>
@@ -662,10 +725,18 @@ export default function VlogScreen() {
                 <Pressable
                   key={c.id}
                   onLongPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
                     if (isMine) {
-                      void Haptics.selectionAsync().catch(() => {});
                       setSelectedCommentIdToDelete(c.id);
                       deleteCommentSheetRef.current?.present();
+                    } else {
+                      setModerationTarget({
+                        type: 'comment',
+                        id: c.id,
+                        reportedUserId: c.user_id,
+                        userName: commenterName,
+                      });
+                      moderationSheetRef.current?.present();
                     }
                   }}
                   style={styles.commentRow}
@@ -766,6 +837,22 @@ export default function VlogScreen() {
           <PrimaryButton label="Delete" onPress={handleConfirmDeleteComment} />
         </View>
       </Sheet>
+
+      {/* ─── MODERATION ACTION SHEET ───────────────────────────────────────── */}
+      <ModerationActionSheet
+        ref={moderationSheetRef}
+        target={moderationTarget}
+        onReportPress={handleModerationReportPress}
+        onBlockPress={handleModerationBlockPress}
+      />
+
+      {/* ─── REPORT SHEET ─────────────────────────────────────────────────── */}
+      <ReportSheet
+        ref={reportSheetRef}
+        target={reportTarget}
+        onSuccess={(msg) => setToastMessage(msg)}
+        onError={(err) => setToastMessage(err)}
+      />
 
       {toastMessage ? (
         <Toast
