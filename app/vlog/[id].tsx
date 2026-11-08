@@ -1,25 +1,1017 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+// app/vlog/[id].tsx
+// Stories-style vlog player with preloading, gestures, reactions, comments, and seen-by sheet.
+
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import {
+  View,
+  StyleSheet,
+  Pressable,
+  Dimensions,
+  TextInput,
+  ScrollView,
+  Platform,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { VideoView, useVideoPlayer } from 'expo-video';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withTiming,
+  withSequence,
+  runOnJS,
+} from 'react-native-reanimated';
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from 'react-native-gesture-handler';
+import { BottomSheetModal, BottomSheetScrollView } from '@gorhom/bottom-sheet';
+import { BlurView } from 'expo-blur';
+import { Feather, Ionicons } from '@expo/vector-icons';
+
 import { AppText } from '@/components/AppText';
-import { EmptyState } from '@/components/EmptyState';
-import { Colors, Spacing } from '@/theme';
+import { Avatar } from '@/components/Avatar';
+import { IconButton } from '@/components/IconButton';
+import { PrimaryButton } from '@/components/PrimaryButton';
+import { SegmentedProgress } from '@/components/SegmentedProgress';
+import { Sheet } from '@/components/Sheet';
+import { Skeleton } from '@/components/Skeleton';
+import { Toast } from '@/components/Toast';
+import { Haptics } from '@/lib/haptics';
+import { supabase } from '@/lib/supabase';
+
+import { useMyProfile } from '@/hooks/useProfile';
+import { useVlog, useVlogClips, useSignedClipUrls } from '@/hooks/useVlogs';
+import {
+  useReactions,
+  useReact,
+  useUnreact,
+  useComments,
+  useAddComment,
+  useDeleteComment,
+  useViewers,
+  useMarkViewed,
+  useGetBlocked,
+} from '@/hooks/useSocial';
+import { Colors, Spacing, Radii } from '@/theme';
+
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+
+// 4 Allowed Line Icon Reactions (vector line icons only, never emojis)
+const REACTION_ICONS = [
+  { key: 'heart', label: 'Heart', family: 'Feather', outline: 'heart', filled: 'heart', color: '#FF3B30' },
+  { key: 'smile', label: 'Smile', family: 'Feather', outline: 'smile', filled: 'smile', color: Colors.amber },
+  { key: 'wow', label: 'Wow', family: 'Feather', outline: 'zap', filled: 'zap', color: Colors.amber },
+  { key: 'flame', label: 'Flame', family: 'Ionicons', outline: 'flame-outline', filled: 'flame', color: '#FF7A2F' },
+] as const;
 
 export default function VlogScreen() {
+  const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <AppText variant="largeTitle">Vlog</AppText>
+  const routeParamId = id ?? '';
+
+  const { data: myProfile } = useMyProfile();
+  const { data: vlog, isLoading: vlogLoading, isError: vlogError, refetch: refetchVlog } = useVlog(routeParamId);
+  const { data: blockedList } = useGetBlocked();
+  const blockedIds = useMemo(() => (blockedList ?? []).map((b) => b.blocked_id), [blockedList]);
+
+  const actualVlogId = vlog?.id ?? routeParamId;
+  const pickId = vlog?.pick_id ?? routeParamId;
+  const { data: clips, isLoading: clipsLoading } = useVlogClips(pickId);
+  const { data: signedClips, isLoading: signedLoading } = useSignedClipUrls(pickId);
+
+  // Social hooks using actualVlogId
+  const { data: reactions = [] } = useReactions(actualVlogId);
+  const reactMutation = useReact();
+  const unreactMutation = useUnreact();
+
+  const { data: rawComments = [], refetch: refetchComments } = useComments(actualVlogId);
+  const addCommentMutation = useAddComment();
+  const deleteCommentMutation = useDeleteComment();
+
+  const { data: viewers = [] } = useViewers(actualVlogId);
+  const markViewedMutation = useMarkViewed();
+
+  // Filter blocked users out of comments
+  const comments = useMemo(() => {
+    return rawComments.filter((c) => !blockedIds.includes(c.user_id));
+  }, [rawComments, blockedIds]);
+
+  const isMe = vlog?.user_id === myProfile?.id;
+  const isVloggerBlocked = vlog ? blockedIds.includes(vlog.user_id) : false;
+
+  // Active clip index & playback state
+  const [currentClipIndex, setCurrentClipIndex] = useState(0);
+  const [currentProgress, setCurrentProgress] = useState(0);
+  const [isEnded, setIsEnded] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Reaction capsule state
+  const [showReactionCapsule, setShowReactionCapsule] = useState(false);
+  const heartScale = useSharedValue(1);
+
+  // Bottom sheets
+  const commentsSheetRef = useRef<BottomSheetModal>(null);
+  const viewersSheetRef = useRef<BottomSheetModal>(null);
+  const deleteCommentSheetRef = useRef<BottomSheetModal>(null);
+  const [selectedCommentIdToDelete, setSelectedCommentIdToDelete] = useState<string | null>(null);
+
+  // Comment input state
+  const [newCommentText, setNewCommentText] = useState('');
+  const [isSubmittingComment, setIsSubmittingComment] = useState(false);
+
+  // Mark viewed on mount
+  useEffect(() => {
+    if (actualVlogId) {
+      markViewedMutation.mutate(actualVlogId);
+    }
+  }, [actualVlogId]);
+
+  // Realtime comments subscription with 10s fallback
+  useEffect(() => {
+    if (!actualVlogId) return;
+
+    const channel = supabase
+      .channel(`vlog-comments-${actualVlogId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'comments',
+          filter: `vlog_id=eq.${actualVlogId}`,
+        },
+        () => {
+          void refetchComments();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [actualVlogId, refetchComments]);
+
+  // Total clips
+  const clipList = signedClips ?? [];
+  const currentClipItem = clipList[currentClipIndex];
+  const nextClipItem = clipList[currentClipIndex + 1];
+
+  // Temporary debug log requested to verify signedUrl
+  useEffect(() => {
+    if (signedClips && signedClips.length > 0) {
+      console.log('[VlogPlayer] clip 0 signedUrl:', signedClips[0]?.signedUrl);
+    }
+  }, [signedClips]);
+
+  // ─── Single Video Player (avoids overlapping hardware SurfaceViews on Android) ──
+  const initialUrl = clipList[0]?.signedUrl ?? '';
+  const player = useVideoPlayer(initialUrl, (p) => {
+    p.loop = false;
+  });
+
+  const loadedUrlRef = useRef<string | null>(null);
+  const currentClipUrl = clipList[currentClipIndex]?.signedUrl;
+
+  // ─── Controls Visibility & Inactivity Timer ────────────────────────────────
+  const controlsOpacity = useSharedValue(1);
+  const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const startControlsTimer = useCallback(() => {
+    if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+    controlsOpacity.value = withTiming(1, { duration: 200 });
+
+    controlsTimerRef.current = setTimeout(() => {
+      controlsOpacity.value = withTiming(0, { duration: 400 });
+    }, 2000);
+  }, [controlsOpacity]);
+
+  useEffect(() => {
+    startControlsTimer();
+    return () => {
+      if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+    };
+  }, [startControlsTimer]);
+
+  const showControlsTemporarily = useCallback(() => {
+    startControlsTimer();
+  }, [startControlsTimer]);
+
+  // ─── Navigation Between Clips ──────────────────────────────────────────────
+  const goToNextClip = useCallback(() => {
+    if (currentClipIndex < clipList.length - 1) {
+      setCurrentClipIndex((prev) => prev + 1);
+      setCurrentProgress(0);
+      startControlsTimer();
+    } else {
+      setIsEnded(true);
+      player.pause();
+    }
+  }, [currentClipIndex, clipList.length, player, startControlsTimer]);
+
+  const goToPrevClip = useCallback(() => {
+    if (player.currentTime > 1.5) {
+      player.currentTime = 0;
+      setCurrentProgress(0);
+      player.play();
+    } else if (currentClipIndex > 0) {
+      setCurrentClipIndex((prev) => prev - 1);
+      setCurrentProgress(0);
+      startControlsTimer();
+    }
+  }, [currentClipIndex, player, startControlsTimer]);
+
+  const handleRestartVlog = useCallback(async () => {
+    setCurrentClipIndex(0);
+    setCurrentProgress(0);
+    setIsEnded(false);
+    startControlsTimer();
+
+    const firstUrl = clipList[0]?.signedUrl;
+    if (firstUrl) {
+      loadedUrlRef.current = firstUrl;
+      try {
+        await player.replaceAsync({ uri: firstUrl });
+        player.play();
+      } catch {
+        player.play();
+      }
+    }
+  }, [clipList, player, startControlsTimer]);
+
+  // Load / switch clips with replaceAsync asynchronously
+  useEffect(() => {
+    if (!currentClipUrl || isEnded) return;
+    if (loadedUrlRef.current === currentClipUrl) return;
+
+    loadedUrlRef.current = currentClipUrl;
+    let isCancelled = false;
+
+    const loadAndPlay = async () => {
+      try {
+        await player.replaceAsync({ uri: currentClipUrl });
+        if (!isCancelled) {
+          player.play();
+        }
+      } catch (err) {
+        console.warn('[VlogPlayer] Error in replaceAsync:', err);
+      }
+    };
+
+    void loadAndPlay();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [currentClipUrl, player, isEnded]);
+
+  // Track progress & auto-advance
+  useEffect(() => {
+    if (isEnded || clipList.length === 0) return;
+
+    const interval = setInterval(() => {
+      try {
+        const cur = player.currentTime;
+        const dur = player.duration;
+        if (dur > 0) {
+          const frac = Math.min(Math.max(cur / dur, 0), 1);
+          setCurrentProgress(frac);
+
+          // Auto-advance when clip finishes
+          if (cur >= dur - 0.15 && dur > 0.5) {
+            goToNextClip();
+          }
+        }
+      } catch {
+        // Player status not ready yet
+      }
+    }, 50);
+
+    return () => clearInterval(interval);
+  }, [player, isEnded, clipList.length, currentClipIndex, goToNextClip]);
+
+  // ─── Gesture Handlers (all with .runOnJS(true) to avoid Worklets warning) ───
+  const handlePressAndHoldStart = useCallback(() => {
+    player.pause();
+    controlsOpacity.value = withTiming(0, { duration: 150 });
+    if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
+  }, [player, controlsOpacity]);
+
+  const handlePressAndHoldEnd = useCallback(() => {
+    player.play();
+    startControlsTimer();
+  }, [player, startControlsTimer]);
+
+  const handleTap = useCallback((x: number) => {
+    setShowReactionCapsule(false);
+
+    if (x > (2 * SCREEN_WIDTH) / 3) {
+      goToNextClip();
+    } else if (x < SCREEN_WIDTH / 3) {
+      goToPrevClip();
+    } else {
+      showControlsTemporarily();
+    }
+  }, [goToNextClip, goToPrevClip, showControlsTemporarily]);
+
+  const tapGesture = Gesture.Tap()
+    .runOnJS(true)
+    .maxDuration(250)
+    .onEnd((e) => {
+      handleTap(e.x);
+    });
+
+  const longPressGesture = Gesture.LongPress()
+    .runOnJS(true)
+    .minDuration(250)
+    .onStart(() => {
+      handlePressAndHoldStart();
+    })
+    .onEnd(() => {
+      handlePressAndHoldEnd();
+    });
+
+  const panGesture = Gesture.Pan()
+    .runOnJS(true)
+    .activeOffsetY([-15, 15])
+    .onEnd((e) => {
+      if (e.translationY > 80) {
+        // Swipe down to close
+        router.back();
+      } else if (e.translationY < -60) {
+        // Swipe up to open comments
+        commentsSheetRef.current?.present();
+      }
+    });
+
+  const composedGestures = Gesture.Simultaneous(
+    panGesture,
+    Gesture.Race(longPressGesture, tapGesture),
+  );
+
+  // ─── Reactions Logic ───────────────────────────────────────────────────────
+  const myReaction = useMemo(() => {
+    return reactions.find((r) => r.user_id === myProfile?.id);
+  }, [reactions, myProfile?.id]);
+
+  const triggerReactionAnimation = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    heartScale.value = withSequence(
+      withTiming(1.1, { duration: 120 }),
+      withTiming(1, { duration: 150 }),
+    );
+  };
+
+  const handleTapHeart = () => {
+    triggerReactionAnimation();
+    if (myReaction?.emoji === 'heart') {
+      unreactMutation.mutate({ vlogId: actualVlogId, emoji: 'heart' });
+    } else {
+      reactMutation.mutate({ vlogId: actualVlogId, emoji: 'heart' });
+    }
+  };
+
+  const handleSelectReaction = (key: string) => {
+    setShowReactionCapsule(false);
+    triggerReactionAnimation();
+    if (myReaction?.emoji === key) {
+      unreactMutation.mutate({ vlogId: actualVlogId, emoji: key });
+    } else {
+      reactMutation.mutate({ vlogId: actualVlogId, emoji: key });
+    }
+  };
+
+  // ─── Comment Posting & Deletion ────────────────────────────────────────────
+  const handlePostComment = async () => {
+    const text = newCommentText.trim();
+    if (!text || isSubmittingComment) return;
+
+    setIsSubmittingComment(true);
+    try {
+      await addCommentMutation.mutateAsync({ vlogId: actualVlogId, body: text });
+      setNewCommentText('');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch {
+      setToastMessage("Couldn't post comment.");
+    } finally {
+      setIsSubmittingComment(false);
+    }
+  };
+
+  const handleConfirmDeleteComment = async () => {
+    if (!selectedCommentIdToDelete) return;
+    try {
+      await deleteCommentMutation.mutateAsync({
+        commentId: selectedCommentIdToDelete,
+        vlogId: actualVlogId,
+      });
+      deleteCommentSheetRef.current?.dismiss();
+      setSelectedCommentIdToDelete(null);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch {
+      setToastMessage("Couldn't delete comment.");
+    }
+  };
+
+  // ─── Time Formatting ───────────────────────────────────────────────────────
+  const filmedTimeText = useMemo(() => {
+    if (!currentClipItem?.clip?.recorded_at) return '';
+    const d = new Date(currentClipItem.clip.recorded_at);
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }, [currentClipItem]);
+
+  // Animated styles (NO dependency arrays on native)
+  const animatedControlsStyle = useAnimatedStyle(() => ({
+    opacity: controlsOpacity.value,
+  }));
+
+  const animatedHeartStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: heartScale.value }],
+  }));
+
+  // ─── Loading & Error States ────────────────────────────────────────────────
+  if (vlogLoading || clipsLoading || signedLoading) {
+    return (
+      <View style={styles.centerFallback}>
+        <Skeleton width="100%" height={SCREEN_HEIGHT} borderRadius={0} />
       </View>
-      <EmptyState message={`Vlog ${id ?? '—'}`} />
-    </SafeAreaView>
+    );
+  }
+
+  if (vlogError || !vlog || isVloggerBlocked) {
+    return (
+      <SafeAreaView style={styles.errorContainer}>
+        <AppText variant="headline" style={styles.errorText}>
+          {isVloggerBlocked ? 'This vlog is not available.' : "Couldn't load vlog."}
+        </AppText>
+        <PrimaryButton
+          label={isVloggerBlocked ? 'Back' : 'Try again'}
+          onPress={isVloggerBlocked ? () => router.back() : () => refetchVlog()}
+          style={styles.errorButton}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  const authorName = vlog.profiles?.name ?? 'Friend';
+  const authorAvatar = vlog.profiles?.avatar_url;
+
+  return (
+    <GestureHandlerRootView style={styles.root}>
+      {/* ─── FULL-SCREEN VIDEO PLAYER ─────────────────────────────────────── */}
+      <View style={StyleSheet.absoluteFill}>
+        <VideoView
+          player={player}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
+          nativeControls={false}
+        />
+      </View>
+
+      {/* ─── BLACK END CARD ─────────────────────────────────────────────────── */}
+      {isEnded ? (
+        <SafeAreaView style={styles.endCardContainer}>
+          <View style={styles.endCardTop}>
+            <IconButton onPress={() => router.back()}>
+              <AppText variant="title2" style={styles.closeIcon}>✕</AppText>
+            </IconButton>
+          </View>
+
+          <View style={styles.endCardCenter}>
+            <View style={styles.endCardAvatarRing}>
+              <Avatar uri={authorAvatar ?? undefined} name={authorName} size={84} />
+            </View>
+            <AppText variant="largeTitle" style={styles.endCardTitle}>
+              {`That was ${authorName}'s day.`}
+            </AppText>
+          </View>
+
+          <View style={styles.endCardBottom}>
+            <PrimaryButton label="Watch Again" onPress={handleRestartVlog} />
+          </View>
+        </SafeAreaView>
+      ) : (
+        /* ─── STORIES GESTURE OVERLAY ───────────────────────────────────────── */
+        <GestureDetector gesture={composedGestures}>
+          <SafeAreaView style={styles.overlayContainer}>
+            {/* Top Bar: Progress & Header Controls */}
+            <Animated.View style={[styles.topSection, animatedControlsStyle]}>
+              {/* Segmented Progress Bar */}
+              <SegmentedProgress
+                total={clipList.length}
+                filled={currentClipIndex}
+                activeProgress={currentProgress}
+                style={styles.segmentedProgress}
+              />
+
+              {/* Header Info */}
+              <View style={styles.headerRow}>
+                <View style={styles.authorGroup}>
+                  <Avatar uri={authorAvatar ?? undefined} name={authorName} size={34} />
+                  <View style={styles.authorText}>
+                    <AppText variant="headline" style={styles.authorName}>
+                      {authorName}
+                    </AppText>
+                    {filmedTimeText ? (
+                      <AppText variant="caption" color="secondary">
+                        {filmedTimeText}
+                      </AppText>
+                    ) : null}
+                  </View>
+                </View>
+
+                {/* Right Header: "Seen by" (for author) + Close */}
+                <View style={styles.headerRight}>
+                  {isMe ? (
+                    <Pressable
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        viewersSheetRef.current?.present();
+                      }}
+                      style={styles.seenBadge}
+                    >
+                      <Feather name="eye" size={14} color={Colors.textSecondary} />
+                      <AppText variant="caption" color="secondary" style={styles.seenText}>
+                        {viewers.length}
+                      </AppText>
+                    </Pressable>
+                  ) : null}
+
+                  <IconButton onPress={() => router.back()}>
+                    <AppText variant="headline" style={styles.closeIcon}>✕</AppText>
+                  </IconButton>
+                </View>
+              </View>
+            </Animated.View>
+
+            {/* Lower Third: Plain White Caption */}
+            <Animated.View style={[styles.captionSection, animatedControlsStyle]}>
+              {vlog.caption ? (
+                <AppText variant="body" style={styles.captionText}>
+                  {vlog.caption}
+                </AppText>
+              ) : null}
+            </Animated.View>
+
+            {/* Bottom Bar: Reply Input & Reactions */}
+            <Animated.View style={[styles.bottomSection, animatedControlsStyle]}>
+              {/* Frosted "Reply to {Name}" Field */}
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  commentsSheetRef.current?.present();
+                }}
+                style={styles.replyButton}
+              >
+                <BlurView intensity={70} tint="dark" style={styles.replyBlur}>
+                  <AppText variant="subhead" color="secondary">
+                    {`Reply to ${authorName}...`}
+                  </AppText>
+                </BlurView>
+              </Pressable>
+
+              {/* Heart Line Icon with Long-press Capsule */}
+              <View style={styles.reactionAnchor}>
+                <Pressable
+                  onPress={handleTapHeart}
+                  onLongPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setShowReactionCapsule(true);
+                  }}
+                  style={styles.heartButton}
+                >
+                  <Animated.View style={animatedHeartStyle}>
+                    <Feather
+                      name="heart"
+                      size={26}
+                      color={
+                        myReaction?.emoji === 'heart'
+                          ? '#FF3B30'
+                          : Colors.textPrimary
+                      }
+                    />
+                  </Animated.View>
+                </Pressable>
+
+                {/* Frosted Capsule with 4 Line Icons */}
+                {showReactionCapsule ? (
+                  <View style={styles.capsuleWrapper}>
+                    <BlurView intensity={90} tint="dark" style={styles.reactionCapsule}>
+                      {REACTION_ICONS.map((item) => {
+                        const isSelected = myReaction?.emoji === item.key;
+                        return (
+                          <Pressable
+                            key={item.key}
+                            onPress={() => handleSelectReaction(item.key)}
+                            style={styles.capsuleIconPressable}
+                          >
+                            {item.family === 'Feather' ? (
+                              <Feather
+                                name={item.outline as any}
+                                size={22}
+                                color={isSelected ? item.color : Colors.textPrimary}
+                              />
+                            ) : (
+                              <Ionicons
+                                name={(isSelected ? item.filled : item.outline) as any}
+                                size={24}
+                                color={isSelected ? item.color : Colors.textPrimary}
+                              />
+                            )}
+                          </Pressable>
+                        );
+                      })}
+                    </BlurView>
+                  </View>
+                ) : null}
+              </View>
+            </Animated.View>
+          </SafeAreaView>
+        </GestureDetector>
+      )}
+
+      {/* ─── COMMENTS BOTTOM SHEET ─────────────────────────────────────────── */}
+      <Sheet ref={commentsSheetRef} snapPoints={['65%', '90%']}>
+        <View style={styles.sheetHeader}>
+          <AppText variant="title2">Comments</AppText>
+          <AppText variant="footnote" color="secondary">
+            {`${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}`}
+          </AppText>
+        </View>
+
+        <BottomSheetScrollView style={styles.commentsList}>
+          {comments.length === 0 ? (
+            <View style={styles.emptyComments}>
+              <AppText variant="body" color="secondary">
+                No comments yet. Say something.
+              </AppText>
+            </View>
+          ) : (
+            comments.map((c) => {
+              const isMine = c.user_id === myProfile?.id;
+              const commenterName = c.profiles?.name ?? 'Member';
+              const commenterAvatar = c.profiles?.avatar_url;
+              const dateText = new Date(c.created_at).toLocaleTimeString([], {
+                hour: 'numeric',
+                minute: '2-digit',
+              });
+
+              return (
+                <Pressable
+                  key={c.id}
+                  onLongPress={() => {
+                    if (isMine) {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setSelectedCommentIdToDelete(c.id);
+                      deleteCommentSheetRef.current?.present();
+                    }
+                  }}
+                  style={styles.commentRow}
+                >
+                  <Avatar uri={commenterAvatar ?? undefined} name={commenterName} size={32} />
+                  <View style={styles.commentContent}>
+                    <View style={styles.commentTopRow}>
+                      <AppText variant="headline" style={styles.commentAuthor}>
+                        {commenterName}
+                      </AppText>
+                      <AppText variant="caption" color="secondary">
+                        {dateText}
+                      </AppText>
+                    </View>
+                    <AppText variant="body" style={styles.commentBody}>
+                      {c.body}
+                    </AppText>
+                  </View>
+                </Pressable>
+              );
+            })
+          )}
+        </BottomSheetScrollView>
+
+        {/* Comment Input */}
+        <View style={styles.commentInputRow}>
+          <TextInput
+            style={styles.commentTextInput}
+            placeholder="Add a comment..."
+            placeholderTextColor={Colors.textSecondary}
+            value={newCommentText}
+            onChangeText={setNewCommentText}
+            maxLength={500}
+          />
+          <Pressable
+            onPress={handlePostComment}
+            disabled={!newCommentText.trim() || isSubmittingComment}
+            style={[
+              styles.sendCommentButton,
+              !newCommentText.trim() && { opacity: 0.4 },
+            ]}
+          >
+            <Feather name="arrow-up" size={20} color={Colors.black} />
+          </Pressable>
+        </View>
+      </Sheet>
+
+      {/* ─── SEEN BY BOTTOM SHEET (Vlogger only) ───────────────────────────── */}
+      <Sheet ref={viewersSheetRef} snapPoints={['50%']}>
+        <View style={styles.sheetHeader}>
+          <AppText variant="title2">Seen by</AppText>
+          <AppText variant="footnote" color="secondary">
+            {`${viewers.length} ${viewers.length === 1 ? 'member' : 'members'} watched`}
+          </AppText>
+        </View>
+
+        <BottomSheetScrollView style={styles.commentsList}>
+          {viewers.length === 0 ? (
+            <View style={styles.emptyComments}>
+              <AppText variant="body" color="secondary">
+                No one has watched yet.
+              </AppText>
+            </View>
+          ) : (
+            viewers.map((v) => {
+              const viewerName = v.profiles?.name ?? 'Member';
+              const viewerAvatar = v.profiles?.avatar_url;
+              const viewTime = new Date(v.viewed_at).toLocaleTimeString([], {
+                hour: 'numeric',
+                minute: '2-digit',
+              });
+
+              return (
+                <View key={v.user_id} style={styles.viewerRow}>
+                  <Avatar uri={viewerAvatar ?? undefined} name={viewerName} size={36} />
+                  <View style={styles.viewerText}>
+                    <AppText variant="headline">{viewerName}</AppText>
+                    <AppText variant="caption" color="secondary">
+                      {`Watched at ${viewTime}`}
+                    </AppText>
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </BottomSheetScrollView>
+      </Sheet>
+
+      {/* ─── DELETE COMMENT CONFIRMATION SHEET ─────────────────────────────── */}
+      <Sheet ref={deleteCommentSheetRef} snapPoints={['28%']}>
+        <View style={styles.sheetHeader}>
+          <AppText variant="title2">Delete comment?</AppText>
+          <AppText variant="footnote" color="secondary">
+            This comment will be removed.
+          </AppText>
+        </View>
+        <View style={styles.deleteSheetButtons}>
+          <PrimaryButton label="Delete" onPress={handleConfirmDeleteComment} />
+        </View>
+      </Sheet>
+
+      {toastMessage ? (
+        <Toast
+          message={toastMessage}
+          visible={!!toastMessage}
+          onHide={() => setToastMessage(null)}
+        />
+      ) : null}
+    </GestureHandlerRootView>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: Colors.black },
-  header: { paddingHorizontal: Spacing.xl, paddingTop: Spacing.m },
-});
+// ─── Styles ───────────────────────────────────────────────────────────────────
 
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: Colors.black,
+  },
+  centerFallback: {
+    flex: 1,
+    backgroundColor: Colors.black,
+  },
+  errorContainer: {
+    flex: 1,
+    backgroundColor: Colors.black,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.xl,
+  },
+  errorText: {
+    marginBottom: Spacing.l,
+    textAlign: 'center',
+  },
+  errorButton: {
+    width: 180,
+  },
+  overlayContainer: {
+    flex: 1,
+    justifyContent: 'space-between',
+  },
+  topSection: {
+    paddingHorizontal: Spacing.m,
+    paddingTop: Spacing.xs,
+  },
+  segmentedProgress: {
+    marginBottom: Spacing.s,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  authorGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.s,
+  },
+  authorText: {
+    gap: 1,
+  },
+  authorName: {
+    color: Colors.textPrimary,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.s,
+  },
+  seenBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    paddingHorizontal: Spacing.s,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+  },
+  seenText: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+  },
+  closeIcon: {
+    color: Colors.textPrimary,
+    fontSize: 18,
+  },
+  captionSection: {
+    paddingHorizontal: Spacing.l,
+    paddingBottom: Spacing.m,
+  },
+  captionText: {
+    color: Colors.textPrimary,
+    lineHeight: 22,
+  },
+  bottomSection: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.l,
+    paddingBottom: Spacing.s,
+    gap: Spacing.m,
+  },
+  replyButton: {
+    flex: 1,
+    height: 44,
+    borderRadius: Radii.pill,
+    overflow: 'hidden',
+  },
+  replyBlur: {
+    flex: 1,
+    backgroundColor: 'rgba(28,28,30,0.7)',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.l,
+  },
+  reactionAnchor: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heartButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  capsuleWrapper: {
+    position: 'absolute',
+    bottom: 50,
+    right: 0,
+    borderRadius: Radii.pill,
+    overflow: 'hidden',
+  },
+  reactionCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(28,28,30,0.92)',
+    paddingHorizontal: Spacing.s,
+    paddingVertical: Spacing.xs,
+    borderRadius: Radii.pill,
+    gap: Spacing.m,
+  },
+  capsuleIconPressable: {
+    padding: Spacing.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // End Card
+  endCardContainer: {
+    flex: 1,
+    backgroundColor: Colors.black,
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.l,
+  },
+  endCardTop: {
+    alignItems: 'flex-start',
+  },
+  endCardCenter: {
+    alignItems: 'center',
+    gap: Spacing.xl,
+  },
+  endCardAvatarRing: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: 1.5,
+    borderColor: Colors.textPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  endCardTitle: {
+    textAlign: 'center',
+  },
+  endCardBottom: {
+    paddingBottom: Spacing.l,
+  },
+  // Sheet Styles
+  sheetHeader: {
+    paddingHorizontal: Spacing.m,
+    marginBottom: Spacing.m,
+  },
+  commentsList: {
+    flex: 1,
+    paddingHorizontal: Spacing.m,
+  },
+  emptyComments: {
+    paddingVertical: Spacing.xxl,
+    alignItems: 'center',
+  },
+  commentRow: {
+    flexDirection: 'row',
+    gap: Spacing.m,
+    paddingVertical: Spacing.s,
+  },
+  commentContent: {
+    flex: 1,
+  },
+  commentTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  commentAuthor: {
+    color: Colors.textPrimary,
+  },
+  commentBody: {
+    color: Colors.textPrimary,
+    lineHeight: 20,
+  },
+  commentInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.s,
+    paddingHorizontal: Spacing.m,
+    paddingVertical: Spacing.s,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Colors.separator,
+  },
+  commentTextInput: {
+    flex: 1,
+    height: 40,
+    backgroundColor: Colors.surface2,
+    borderRadius: Radii.button,
+    paddingHorizontal: Spacing.m,
+    color: Colors.textPrimary,
+    fontSize: 15,
+  },
+  sendCommentButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Colors.textPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.m,
+    paddingVertical: Spacing.s,
+  },
+  viewerText: {
+    gap: 2,
+  },
+  deleteSheetButtons: {
+    paddingHorizontal: Spacing.m,
+    paddingTop: Spacing.s,
+  },
+});

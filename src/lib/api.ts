@@ -188,6 +188,283 @@ export async function leaveGroup(groupId: string): Promise<void> {
   if (error) raise(error.message);
 }
 
+export interface GroupDay {
+  pickId: string;
+  pickDate: string;
+  status: 'waiting' | 'posted' | 'missed';
+  userId: string;
+  deadline: string;
+  vlogId?: string;
+  caption?: string | null;
+  authorName?: string;
+  authorAvatar?: string | null;
+  coverStoragePath?: string;
+  coverSignedUrl?: string;
+}
+
+export async function getGroupDays(
+  groupId: string,
+  page = 0,
+  pageSize = 30,
+): Promise<GroupDay[]> {
+  const start = page * pageSize;
+  const end = start + pageSize - 1;
+
+  // 1. Fetch daily_picks for this group
+  const { data: rawPicks, error } = await supabase
+    .from('daily_picks')
+    .select('id, pick_date, status, user_id, deadline')
+    .eq('group_id', groupId)
+    .order('pick_date', { ascending: false })
+    .range(start, end);
+
+  if (error) raise(error.message);
+  if (!rawPicks || rawPicks.length === 0) return [];
+
+  // 2. Fetch vlogs for these picks to detect posted days accurately
+  const rawPickIds = rawPicks.map((p) => p.id);
+  const { data: vlogs } = await supabase
+    .from('vlogs')
+    .select('id, pick_id, group_id, user_id, caption, posted_at')
+    .in('pick_id', rawPickIds);
+
+  const vlogByPickId = new Map<string, Vlog>();
+  (vlogs ?? []).forEach((v) => vlogByPickId.set(v.pick_id, v));
+
+  // 3. Deduplicate by pick_date:
+  // Precedence rank: 'posted' (1) > 'waiting' (2) > 'missed' (3)
+  const getRank = (status: string, hasVlog: boolean) => {
+    if (status === 'posted' || hasVlog) return 1;
+    if (status === 'waiting') return 2;
+    return 3;
+  };
+
+  const pickDateMap = new Map<string, (typeof rawPicks)[0]>();
+
+  for (const pick of rawPicks) {
+    const existing = pickDateMap.get(pick.pick_date);
+    if (!existing) {
+      pickDateMap.set(pick.pick_date, pick);
+      continue;
+    }
+
+    const pickRank = getRank(pick.status, vlogByPickId.has(pick.id));
+    const existingRank = getRank(existing.status, vlogByPickId.has(existing.id));
+
+    if (pickRank < existingRank) {
+      // Current pick has higher priority (e.g. posted replaces missed)
+      pickDateMap.set(pick.pick_date, pick);
+    }
+  }
+
+  const deduplicatedPicks = Array.from(pickDateMap.values());
+
+  // 4. Fetch profiles for user_ids in deduplicated picks
+  const userIds = Array.from(new Set(deduplicatedPicks.map((p) => p.user_id)));
+  const { data: profiles } = await supabase
+    .from('profiles')
+    .select('id, name, avatar_url')
+    .in('id', userIds);
+
+  const profileByUserId = new Map<string, Profile>();
+  (profiles ?? []).forEach((p) => profileByUserId.set(p.id, p as Profile));
+
+  // 5. Fetch first clips for posted days (or days with a vlog)
+  const postedPickIds = deduplicatedPicks
+    .filter((p) => p.status === 'posted' || vlogByPickId.has(p.id))
+    .map((p) => p.id);
+
+  let clips: Array<{ id: string; pick_id: string; position: number; storage_path: string }> = [];
+  if (postedPickIds.length > 0) {
+    const { data: clipData } = await supabase
+      .from('clips')
+      .select('id, pick_id, position, storage_path')
+      .in('pick_id', postedPickIds)
+      .order('position', { ascending: true });
+    clips = clipData ?? [];
+  }
+
+  const firstClipByPickId = new Map<string, { storage_path: string }>();
+  clips.forEach((c) => {
+    if (!firstClipByPickId.has(c.pick_id)) {
+      firstClipByPickId.set(c.pick_id, c);
+    }
+  });
+
+  // 6. Generate signed thumbnail URLs
+  const pathsToSign: string[] = [];
+  const pickIdToThumbPath = new Map<string, string>();
+
+  deduplicatedPicks.forEach((p) => {
+    const firstClip = firstClipByPickId.get(p.id);
+    if (firstClip?.storage_path) {
+      const thumbPath = firstClip.storage_path.replace(/\.mp4$/, '.jpg');
+      pathsToSign.push(thumbPath);
+      pickIdToThumbPath.set(p.id, thumbPath);
+    }
+  });
+
+  const signedUrlMap = new Map<string, string>();
+  if (pathsToSign.length > 0) {
+    try {
+      const { data: signedData } = await supabase.storage
+        .from('clips')
+        .createSignedUrls(pathsToSign, 3600);
+      if (signedData) {
+        signedData.forEach((s) => {
+          if (s.signedUrl && s.path) {
+            signedUrlMap.set(s.path, s.signedUrl);
+          }
+        });
+      }
+    } catch {
+      // Ignore thumbnail signing failure
+    }
+  }
+
+  // 7. Map to GroupDay
+  return deduplicatedPicks.map((pick) => {
+    const vlog = vlogByPickId.get(pick.id);
+    const profile = profileByUserId.get(pick.user_id);
+    const thumbPath = pickIdToThumbPath.get(pick.id);
+    const coverSignedUrl = thumbPath ? signedUrlMap.get(thumbPath) : undefined;
+    const isPosted = pick.status === 'posted' || Boolean(vlog);
+
+    return {
+      pickId: pick.id,
+      pickDate: pick.pick_date,
+      status: isPosted ? 'posted' : (pick.status as 'waiting' | 'posted' | 'missed'),
+      userId: pick.user_id,
+      deadline: pick.deadline,
+      vlogId: vlog?.id ?? pick.id,
+      caption: vlog?.caption,
+      authorName: profile?.name,
+      authorAvatar: profile?.avatar_url,
+      coverStoragePath: thumbPath,
+      coverSignedUrl,
+    };
+  });
+}
+
+export interface GroupLatestVlogStatus {
+  vlogId: string | null;
+  pickId?: string | null;
+  authorName: string | null;
+  totalDurationSec: number;
+  hasWatched: boolean;
+  postedAt: string | null;
+}
+
+export async function getGroupLatestVlogStatus(
+  groupId: string,
+): Promise<GroupLatestVlogStatus | null> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  // 1. Fetch the latest vlog posted for this group
+  const { data: vlogs, error: vlogError } = await supabase
+    .from('vlogs')
+    .select('id, pick_id, group_id, user_id, caption, posted_at')
+    .eq('group_id', groupId)
+    .order('posted_at', { ascending: false })
+    .limit(1);
+
+  if (vlogError || !vlogs || vlogs.length === 0) {
+    // Fallback: check if there is a daily_pick with status = 'posted'
+    const { data: postedPicks } = await supabase
+      .from('daily_picks')
+      .select('id, user_id, pick_date, deadline')
+      .eq('group_id', groupId)
+      .eq('status', 'posted')
+      .order('pick_date', { ascending: false })
+      .limit(1);
+
+    if (!postedPicks || postedPicks.length === 0) {
+      return null;
+    }
+
+    const pick = postedPicks[0];
+    let authorName = 'Friend';
+    if (pick.user_id) {
+      const { data: prof } = await supabase
+        .from('profiles')
+        .select('name')
+        .eq('id', pick.user_id)
+        .maybeSingle();
+      if (prof?.name) authorName = prof.name;
+    }
+
+    let totalDurationSec = 0;
+    const { data: clips } = await supabase
+      .from('clips')
+      .select('duration_sec')
+      .eq('pick_id', pick.id);
+    if (clips && clips.length > 0) {
+      totalDurationSec = Math.round(
+        clips.reduce((sum, c) => sum + (Number(c.duration_sec) || 0), 0),
+      );
+    }
+
+    return {
+      vlogId: pick.id,
+      pickId: pick.id,
+      authorName,
+      totalDurationSec,
+      hasWatched: false,
+      postedAt: pick.deadline,
+    };
+  }
+
+  const v = vlogs[0];
+
+  // 2. Fetch author profile
+  let authorName = 'Friend';
+  if (v.user_id) {
+    const { data: prof } = await supabase
+      .from('profiles')
+      .select('name')
+      .eq('id', v.user_id)
+      .maybeSingle();
+    if (prof?.name) {
+      authorName = prof.name;
+    }
+  }
+
+  // 3. Fetch clips duration via pick_id
+  let totalDurationSec = 0;
+  if (v.pick_id) {
+    const { data: clips } = await supabase
+      .from('clips')
+      .select('duration_sec')
+      .eq('pick_id', v.pick_id);
+
+    if (clips && clips.length > 0) {
+      totalDurationSec = Math.round(
+        clips.reduce((sum, c) => sum + (Number(c.duration_sec) || 0), 0),
+      );
+    }
+  }
+
+  // 4. Check if current user has watched this vlog
+  const { data: views } = await supabase
+    .from('vlog_views')
+    .select('user_id')
+    .eq('vlog_id', v.id)
+    .eq('user_id', user.id)
+    .limit(1);
+
+  const hasWatched = Boolean(views && views.length > 0);
+
+  return {
+    vlogId: v.id,
+    pickId: v.pick_id,
+    authorName,
+    totalDurationSec,
+    hasWatched,
+    postedAt: v.posted_at,
+  };
+}
+
 // =========================================================
 // VLOGS & CLIPS
 // =========================================================
@@ -206,14 +483,31 @@ export type DailyPickDetail = DailyPick & {
 };
 
 export async function getDailyPick(pickId: string): Promise<DailyPickDetail> {
-  const { data, error } = await supabase
+  const { data: pick, error } = await supabase
     .from('daily_picks')
-    .select('*, groups(*), profiles(*)')
+    .select('*')
     .eq('id', pickId)
     .single();
 
   if (error) raise(error.message);
-  return data as unknown as DailyPickDetail;
+
+  let group: Group | null = null;
+  if (pick.group_id) {
+    const { data: g } = await supabase.from('groups').select('*').eq('id', pick.group_id).maybeSingle();
+    group = g as Group | null;
+  }
+
+  let profile: Profile | null = null;
+  if (pick.user_id) {
+    const { data: p } = await supabase.from('profiles').select('*').eq('id', pick.user_id).maybeSingle();
+    profile = p as Profile | null;
+  }
+
+  return {
+    ...pick,
+    groups: group,
+    profiles: profile,
+  };
 }
 
 export async function getGroupVlogs(groupId: string): Promise<Vlog[]> {
@@ -227,26 +521,133 @@ export async function getGroupVlogs(groupId: string): Promise<Vlog[]> {
   return data ?? [];
 }
 
-export async function getVlog(vlogId: string): Promise<Vlog> {
-  const { data, error } = await supabase
+export type VlogDetail = Vlog & {
+  profiles: Profile | null;
+  groups: Group | null;
+  daily_picks: DailyPick | null;
+};
+
+export async function getVlog(vlogId: string): Promise<VlogDetail> {
+  if (!vlogId) raise('Invalid vlog ID');
+
+  // 1. Try finding by primary key id
+  let vlogRow: Vlog | null = null;
+  const { data: byId } = await supabase
     .from('vlogs')
     .select('*')
     .eq('id', vlogId)
-    .single();
+    .maybeSingle();
 
-  if (error) raise(error.message);
-  return data;
+  if (byId) {
+    vlogRow = byId;
+  } else {
+    // 2. Try finding by pick_id in case a pickId was passed
+    const { data: byPick } = await supabase
+      .from('vlogs')
+      .select('*')
+      .eq('pick_id', vlogId)
+      .maybeSingle();
+
+    if (byPick) {
+      vlogRow = byPick;
+    }
+  }
+
+  if (!vlogRow) {
+    // 3. Fallback: check if there's a daily_pick with this id
+    const { data: pick } = await supabase
+      .from('daily_picks')
+      .select('*')
+      .eq('id', vlogId)
+      .maybeSingle();
+
+    if (pick) {
+      vlogRow = {
+        id: pick.id,
+        pick_id: pick.id,
+        group_id: pick.group_id,
+        user_id: pick.user_id,
+        caption: null,
+        posted_at: pick.deadline || new Date().toISOString(),
+      };
+    } else {
+      raise('Vlog not found.');
+    }
+  }
+
+  // 4. Fetch related data with individual queries (avoids PostgREST relationship naming ambiguity)
+  let profile: Profile | null = null;
+  if (vlogRow.user_id) {
+    const { data: prof } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', vlogRow.user_id)
+      .maybeSingle();
+    profile = prof as Profile | null;
+  }
+
+  let group: Group | null = null;
+  if (vlogRow.group_id) {
+    const { data: grp } = await supabase
+      .from('groups')
+      .select('*')
+      .eq('id', vlogRow.group_id)
+      .maybeSingle();
+    group = grp as Group | null;
+  }
+
+  let pick: DailyPick | null = null;
+  if (vlogRow.pick_id) {
+    const { data: pk } = await supabase
+      .from('daily_picks')
+      .select('*')
+      .eq('id', vlogRow.pick_id)
+      .maybeSingle();
+    pick = pk as DailyPick | null;
+  }
+
+  return {
+    ...vlogRow,
+    profiles: profile,
+    groups: group,
+    daily_picks: pick,
+  };
 }
 
-export async function getVlogClips(pickId: string): Promise<Clip[]> {
-  const { data, error } = await supabase
+export async function getVlogClips(pickIdOrVlogId: string): Promise<Clip[]> {
+  if (!pickIdOrVlogId) return [];
+
+  // Try finding clips by pick_id first
+  const { data: clipsByPick } = await supabase
     .from('clips')
     .select('*')
-    .eq('pick_id', pickId)
+    .eq('pick_id', pickIdOrVlogId)
     .order('position', { ascending: true });
 
-  if (error) raise(error.message);
-  return data ?? [];
+  if (clipsByPick && clipsByPick.length > 0) {
+    return clipsByPick;
+  }
+
+  // If no clips found, check if it's a vlog_id in vlogs table
+  const { data: vlog } = await supabase
+    .from('vlogs')
+    .select('pick_id')
+    .eq('id', pickIdOrVlogId)
+    .maybeSingle();
+
+  if (vlog?.pick_id) {
+    const { data: clipsAfterLookup } = await supabase
+      .from('clips')
+      .select('*')
+      .eq('pick_id', vlog.pick_id)
+      .order('position', { ascending: true });
+
+    if (clipsAfterLookup && clipsAfterLookup.length > 0) {
+      return clipsAfterLookup;
+    }
+  }
+
+  return clipsByPick ?? [];
 }
 
 export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
@@ -259,9 +660,18 @@ export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
 
   if (error) raise(error.message);
 
+  const urlMap = new Map<string, string>();
+  if (data) {
+    data.forEach((item) => {
+      if (item.path && item.signedUrl) {
+        urlMap.set(item.path, item.signedUrl);
+      }
+    });
+  }
+
   return clips.map((clip, i) => ({
     clip,
-    signedUrl: data?.[i]?.signedUrl ?? '',
+    signedUrl: urlMap.get(clip.storage_path) || data?.[i]?.signedUrl || '',
   }));
 }
 
@@ -377,15 +787,33 @@ export async function deleteComment(commentId: string): Promise<void> {
   if (error) raise(error.message);
 }
 
-export async function getComments(vlogId: string): Promise<Comment[]> {
-  const { data, error } = await supabase
+export type CommentWithProfile = Comment & {
+  profiles: Profile | null;
+};
+
+export async function getComments(vlogId: string): Promise<CommentWithProfile[]> {
+  const { data: comments, error } = await supabase
     .from('comments')
     .select('*')
     .eq('vlog_id', vlogId)
     .order('created_at', { ascending: true });
 
   if (error) raise(error.message);
-  return data ?? [];
+  if (!comments || comments.length === 0) return [];
+
+  const userIds = Array.from(new Set(comments.map((c) => c.user_id)));
+  const { data: profiles } = await supabase
+    .from('profiles')
+    .select('*')
+    .in('id', userIds);
+
+  const profileMap = new Map<string, Profile>();
+  profiles?.forEach((p) => profileMap.set(p.id, p as Profile));
+
+  return comments.map((c) => ({
+    ...c,
+    profiles: profileMap.get(c.user_id) ?? null,
+  }));
 }
 
 // =========================================================
@@ -404,15 +832,33 @@ export async function markViewed(vlogId: string): Promise<void> {
   if (error && !error.message.includes('duplicate')) raise(error.message);
 }
 
-export async function getViewers(vlogId: string): Promise<VlogView[]> {
-  const { data, error } = await supabase
+export type ViewerWithProfile = VlogView & {
+  profiles: Profile | null;
+};
+
+export async function getViewers(vlogId: string): Promise<ViewerWithProfile[]> {
+  const { data: views, error } = await supabase
     .from('vlog_views')
     .select('*')
     .eq('vlog_id', vlogId)
     .order('viewed_at', { ascending: true });
 
   if (error) raise(error.message);
-  return data ?? [];
+  if (!views || views.length === 0) return [];
+
+  const userIds = Array.from(new Set(views.map((v) => v.user_id)));
+  const { data: profiles } = await supabase
+    .from('profiles')
+    .select('*')
+    .in('id', userIds);
+
+  const profileMap = new Map<string, Profile>();
+  profiles?.forEach((p) => profileMap.set(p.id, p as Profile));
+
+  return views.map((v) => ({
+    ...v,
+    profiles: profileMap.get(v.user_id) ?? null,
+  }));
 }
 
 // =========================================================

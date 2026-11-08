@@ -131,6 +131,10 @@ export default function RecordScreen() {
   const queue = useUploadStore((state) => state.queue);
   const addClipToQueue = useUploadStore((state) => state.addClipToQueue);
   const removeClipFromQueue = useUploadStore((state) => state.removeClipFromQueue);
+  const processQueue = useUploadStore((state) => state.processQueue);
+  const retryFailedForPick = useUploadStore((state) => state.retryFailedForPick);
+  const clearStuckClips = useUploadStore((state) => state.clearStuckClips);
+  const cleanDeadClips = useUploadStore((state) => state.cleanDeadClips);
 
   // Camera permissions
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
@@ -145,6 +149,7 @@ export default function RecordScreen() {
 
   // Recording state
   const [isRecording, setIsRecording] = useState(false);
+  const isRecordingStartingRef = useRef(false);
   const [recordDuration, setRecordDuration] = useState(0);
   const [countdown, setCountdown] = useState<number | null>(null);
 
@@ -158,6 +163,21 @@ export default function RecordScreen() {
   const [isPosting, setIsPosting] = useState(false);
 
   const deleteSheetRef = useRef<BottomSheetModal>(null);
+
+  // Auto-process queue and clean missing files on mount
+  useEffect(() => {
+    void cleanDeadClips(pickId).then(() => {
+      void processQueue();
+    });
+  }, [cleanDeadClips, pickId, processQueue]);
+
+  useEffect(() => {
+    if (isReviewMode && pickId) {
+      void cleanDeadClips(pickId).then(() => {
+        retryFailedForPick(pickId);
+      });
+    }
+  }, [isReviewMode, pickId, cleanDeadClips, retryFailedForPick]);
 
   // Reanimated values for record button morphing
   const recordProgress = useSharedValue(0);
@@ -174,11 +194,9 @@ export default function RecordScreen() {
   );
 
   const totalClipCount = useMemo(() => {
-    const dbCount = dbClips?.length ?? 0;
-    const unsyncedQueuedCount = queuedClipsForPick.filter(
-      (q) => !dbClips?.some((db) => db.storage_path === q.storagePath),
-    ).length;
-    return dbCount + unsyncedQueuedCount;
+    const queuedPaths = new Set(queuedClipsForPick.map((q) => q.storagePath));
+    const dbOnlyCount = (dbClips ?? []).filter((db) => !queuedPaths.has(db.storage_path)).length;
+    return queuedClipsForPick.length + dbOnlyCount;
   }, [dbClips, queuedClipsForPick]);
 
   const lastThumbnailUri = useMemo(() => {
@@ -188,9 +206,14 @@ export default function RecordScreen() {
     return null;
   }, [queuedClipsForPick]);
 
-  // Is any clip currently uploading
+  // Is any clip currently uploading or pending
   const isAnyUploading = useMemo(
     () => queuedClipsForPick.some((c) => c.status === 'uploading' || c.status === 'queued'),
+    [queuedClipsForPick],
+  );
+
+  const hasPendingClips = useMemo(
+    () => queuedClipsForPick.some((c) => c.status !== 'synced'),
     [queuedClipsForPick],
   );
 
@@ -261,9 +284,18 @@ export default function RecordScreen() {
   // ─── Recording Actions ───────────────────────────────────────────────────────
 
   const startActualRecording = async () => {
-    if (!cameraRef.current || isRecording || totalClipCount >= MAX_CLIPS) return;
+    if (
+      !cameraRef.current ||
+      isRecording ||
+      isRecordingStartingRef.current ||
+      totalClipCount >= MAX_CLIPS ||
+      queuedClipsForPick.length >= MAX_CLIPS
+    ) {
+      return;
+    }
 
     try {
+      isRecordingStartingRef.current = true;
       setIsRecording(true);
       setRecordDuration(0);
       recordStartTimeRef.current = Date.now();
@@ -310,6 +342,7 @@ export default function RecordScreen() {
   };
 
   const resetRecordingState = () => {
+    isRecordingStartingRef.current = false;
     setIsRecording(false);
     if (recordDurationIntervalRef.current) {
       clearInterval(recordDurationIntervalRef.current);
@@ -321,10 +354,13 @@ export default function RecordScreen() {
   };
 
   const handlePressIn = () => {
-    if (totalClipCount >= MAX_CLIPS) {
+    if (totalClipCount >= MAX_CLIPS || queuedClipsForPick.length >= MAX_CLIPS) {
       setToastMessage('Max 10 clips reached.');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       return;
     }
+
+    if (isRecording || isRecordingStartingRef.current) return;
 
     if (timerSec > 0) {
       setCountdown(timerSec);
@@ -354,6 +390,12 @@ export default function RecordScreen() {
   // ─── Post-recording Thumbnail & Upload ────────────────────────────────────────
 
   const handleClipRecorded = async (videoUri: string) => {
+    isRecordingStartingRef.current = false;
+    if (totalClipCount >= MAX_CLIPS || queuedClipsForPick.length >= MAX_CLIPS) {
+      setToastMessage('Max 10 clips reached.');
+      return;
+    }
+
     const elapsedSec = Math.round(
       Math.max(1, (Date.now() - recordStartTimeRef.current) / 1000),
     );
@@ -398,8 +440,14 @@ export default function RecordScreen() {
       return;
     }
 
-    if (isAnyUploading) {
-      setToastMessage('Waiting for clips to finish uploading.');
+    // Check if any clips are still uploading, queued, or failed
+    const pendingClips = queuedClipsForPick.filter(
+      (c) => c.status !== 'synced',
+    );
+
+    if (pendingClips.length > 0) {
+      retryFailedForPick(pickId);
+      setToastMessage('Uploading clips...');
       return;
     }
 
@@ -476,9 +524,25 @@ export default function RecordScreen() {
 
           {/* Horizontal Strip of Clips */}
           <View style={styles.clipsSection}>
-            <AppText variant="caption" color="secondary" style={styles.clipsLabel}>
-              CLIPS ({totalClipCount} OF {MAX_CLIPS})
-            </AppText>
+            <View style={styles.clipsHeaderRow}>
+              <AppText variant="caption" color="secondary" style={styles.clipsLabel}>
+                CLIPS ({totalClipCount} OF {MAX_CLIPS})
+              </AppText>
+              {hasPendingClips && (
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    clearStuckClips(pickId);
+                    setToastMessage('Cleared stuck clips.');
+                  }}
+                  hitSlop={8}
+                >
+                  <AppText variant="caption" color="secondary" style={styles.clearStuckText}>
+                    Clear stuck
+                  </AppText>
+                </Pressable>
+              )}
+            </View>
 
             <ScrollView
               horizontal
@@ -506,12 +570,24 @@ export default function RecordScreen() {
                       style={styles.clipThumbImage}
                       contentFit="cover"
                     />
-                    {clip.status === 'uploading' && (
+                    {(clip.status === 'uploading' || clip.status === 'queued') && (
                       <View style={styles.uploadingOverlay}>
                         <AppText variant="caption" style={styles.uploadingText}>
                           {Math.round(clip.progress * 100)}%
                         </AppText>
                       </View>
+                    )}
+                    {clip.status === 'failed' && (
+                      <Pressable
+                        onPress={() => {
+                          retryFailedForPick(pickId);
+                        }}
+                        style={[styles.uploadingOverlay, { backgroundColor: 'rgba(255, 59, 48, 0.75)' }]}
+                      >
+                        <AppText variant="caption" style={styles.uploadingText}>
+                          Retry
+                        </AppText>
+                      </Pressable>
                     )}
                     <AppText variant="caption" color="secondary" style={styles.clipTimeText}>
                       {filmedTime}
@@ -552,7 +628,7 @@ export default function RecordScreen() {
             <PrimaryButton
               label="Post"
               loading={isPosting}
-              disabled={isAnyUploading || totalClipCount === 0 || isPosting}
+              disabled={totalClipCount === 0 || isPosting}
               onPress={handlePostVlog}
             />
           </View>
@@ -650,7 +726,9 @@ export default function RecordScreen() {
             {/* Bottom Controls */}
             <View style={styles.bottomControls}>
               <AppText variant="caption" style={styles.holdText}>
-                {isRecording
+                {totalClipCount >= MAX_CLIPS
+                  ? '10 moments filmed'
+                  : isRecording
                   ? `0:0${Math.floor(recordDuration)} / 0:10`
                   : 'Hold to film'}
               </AppText>
@@ -691,7 +769,11 @@ export default function RecordScreen() {
                 <Pressable
                   onPressIn={handlePressIn}
                   onPressOut={handlePressOut}
-                  style={styles.recordOuterRing}
+                  disabled={totalClipCount >= MAX_CLIPS}
+                  style={[
+                    styles.recordOuterRing,
+                    totalClipCount >= MAX_CLIPS && { opacity: 0.35 },
+                  ]}
                   accessibilityLabel="Hold to film"
                 >
                   <Animated.View
@@ -707,6 +789,7 @@ export default function RecordScreen() {
                   {totalClipCount > 0 ? (
                     <TextButton
                       label="Done"
+                      style={styles.doneButton}
                       onPress={() => {
                         void Haptics.selectionAsync().catch(() => {});
                         setIsReviewMode(true);
@@ -865,9 +948,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.l,
   },
   sideSlot: {
-    width: 60,
+    minWidth: 72,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  doneButton: {
+    flexShrink: 0,
+    minWidth: 64,
+    paddingHorizontal: Spacing.s,
   },
   lastThumbWrapper: {
     width: 44,
@@ -918,8 +1007,18 @@ const styles = StyleSheet.create({
     gap: Spacing.m,
     paddingVertical: Spacing.l,
   },
+  clipsHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   clipsLabel: {
     letterSpacing: 0.8,
+  },
+  clearStuckText: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    textDecorationLine: 'underline',
   },
   clipsScroll: {
     gap: Spacing.m,

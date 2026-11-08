@@ -31,8 +31,10 @@ import {
   useMyGroups,
   useCreateGroup,
   useGroupMembers,
+  useGroupLatestVlogStatus,
 } from '@/hooks/useGroups';
 import { useGroupToday } from '@/hooks/useVlogs';
+import { useGetBlocked } from '@/hooks/useSocial';
 import { getGroupToday, type Group } from '@/lib/api';
 import { useAppStore } from '@/store/useAppStore';
 import { Colors, Spacing, Radii } from '@/theme';
@@ -114,6 +116,61 @@ function GroupLiveHero({
         )}
       </HeroCard>
     </View>
+  );
+}
+
+// ─── Individual Group Row with Live Unwatched Status ─────────────────────────
+
+function GroupRowItem({
+  group,
+  onPressGroup,
+  onPressVlog,
+}: {
+  group: Group;
+  onPressGroup: () => void;
+  onPressVlog: (vlogId: string) => void;
+}) {
+  const { data: status } = useGroupLatestVlogStatus(group.id);
+
+  let subtitle = 'Next pick at 9:00';
+  let hasUnwatched = false;
+
+  if (status?.vlogId) {
+    const mins = Math.floor(status.totalDurationSec / 60);
+    const secs = status.totalDurationSec % 60;
+    const durStr = `${mins}:${String(secs).padStart(2, '0')}`;
+
+    if (status.hasWatched) {
+      subtitle = `${status.authorName}’s day · watched`;
+    } else {
+      subtitle = `${status.authorName}’s day · ${durStr}`;
+      hasUnwatched = true;
+    }
+  }
+
+  const handlePress = () => {
+    if (hasUnwatched && status?.vlogId) {
+      onPressVlog(status.vlogId);
+    } else {
+      onPressGroup();
+    }
+  };
+
+  return (
+    <ListRow
+      left={
+        <Avatar
+          name={group.name}
+          backgroundColor={group.color}
+          size={36}
+        />
+      }
+      title={group.name}
+      subtitle={subtitle}
+      showChevron
+      right={hasUnwatched ? <UnwatchedDot /> : null}
+      onPress={handlePress}
+    />
   );
 }
 
@@ -285,19 +342,21 @@ export default function TodayScreen() {
         ) : groups && groups.length > 0 ? (
           <GroupedList header="GROUPS">
             {groups.map((group) => (
-              <ListRow
+              <GroupRowItem
                 key={group.id}
-                left={
-                  <Avatar
-                    name={group.name}
-                    backgroundColor={group.color}
-                    size={36}
-                  />
+                group={group}
+                onPressGroup={() =>
+                  router.push({
+                    pathname: '/group/[id]',
+                    params: { id: group.id },
+                  })
                 }
-                title={group.name}
-                subtitle="Next pick at 9:00"
-                showChevron
-                onPress={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
+                onPressVlog={(vlogId) =>
+                  router.push({
+                    pathname: '/vlog/[id]',
+                    params: { id: vlogId },
+                  })
+                }
               />
             ))}
             <ListRow

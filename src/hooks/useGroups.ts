@@ -6,6 +6,8 @@ import {
   createGroup,
   joinGroup,
   leaveGroup,
+  getGroupDays,
+  getGroupLatestVlogStatus,
 } from '@/lib/api';
 
 export const groupKeys = {
@@ -13,9 +15,28 @@ export const groupKeys = {
   mine: ['groups', 'mine'] as const,
   detail: (id: string) => ['groups', id] as const,
   members: (id: string) => ['groups', id, 'members'] as const,
+  days: (id: string, page: number) => ['groups', id, 'days', page] as const,
+  latestStatus: (id: string) => ['groups', id, 'latest-status'] as const,
 };
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
+
+export function useGroupDays(groupId: string, page = 0, pageSize = 30) {
+  return useQuery({
+    queryKey: groupKeys.days(groupId, page),
+    queryFn: () => getGroupDays(groupId, page, pageSize),
+    enabled: !!groupId,
+  });
+}
+
+export function useGroupLatestVlogStatus(groupId: string) {
+  return useQuery({
+    queryKey: groupKeys.latestStatus(groupId),
+    queryFn: () => getGroupLatestVlogStatus(groupId),
+    enabled: !!groupId,
+    refetchInterval: 30_000,
+  });
+}
 
 export function useMyGroups() {
   return useQuery({

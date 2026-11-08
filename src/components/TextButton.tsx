@@ -57,7 +57,7 @@ export function TextButton({
       disabled={disabled}
       style={[styles.text, disabled && styles.disabled, animatedStyle, style]}
     >
-      <AppText variant="subhead" color="secondary">
+      <AppText variant="subhead" color="secondary" numberOfLines={1}>
         {label}
       </AppText>
     </AnimatedPressable>

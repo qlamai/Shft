@@ -27,6 +27,7 @@ export interface ListRowProps {
   /** If true, do not render the bottom hairline separator */
   isLast?: boolean;
   left?: React.ReactNode;
+  right?: React.ReactNode;
   destructive?: boolean;
 }
 
@@ -40,6 +41,7 @@ export function ListRow({
   onPress,
   isLast = false,
   left,
+  right,
   destructive = false,
 }: ListRowProps) {
   const opacity = useSharedValue(1);
@@ -83,6 +85,7 @@ export function ListRow({
             {title}
           </AppText>
           <View style={styles.right}>
+            {right}
             {value !== undefined && (
               <AppText variant="body" color="secondary">
                 {value}

@@ -1,13 +1,18 @@
-import React, { useState, useRef } from 'react';
+// app/group/[id]/index.tsx
+// Group detail screen with Days grid (3-column, edge-to-edge, 2-pt gap) and People tab.
+
+import React, { useState, useRef, useMemo } from 'react';
 import {
   View,
   StyleSheet,
   ScrollView,
   Pressable,
+  Dimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { Image } from 'expo-image';
 
 import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
@@ -16,23 +21,59 @@ import { TextButton } from '@/components/TextButton';
 import { GroupedList, ListRow } from '@/components/GroupedList';
 import { EmptyState } from '@/components/EmptyState';
 import { Skeleton } from '@/components/Skeleton';
+import { LiveDot } from '@/components/LiveDot';
 import { InviteSheet } from '@/components/InviteSheet';
+import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 
-import { useGroup, useGroupMembers } from '@/hooks/useGroups';
+import { useGroup, useGroupMembers, useGroupDays } from '@/hooks/useGroups';
+import { useGetBlocked } from '@/hooks/useSocial';
+import { useMyProfile } from '@/hooks/useProfile';
 import { Colors, Spacing, Radii } from '@/theme';
 
 type TabSelection = 'days' | 'people';
+
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const TILE_GAP = 2;
+const TILE_WIDTH = Math.floor((SCREEN_WIDTH - TILE_GAP * 2) / 3);
+const TILE_HEIGHT = Math.floor(TILE_WIDTH * 1.35);
+
+function formatTileDate(dateStr: string): string {
+  try {
+    const d = new Date(`${dateStr}T00:00:00`);
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      timeZone: 'Asia/Kolkata',
+    }).format(d);
+    const dayNum = d.getDate();
+    return `${weekday} ${dayNum}`;
+  } catch {
+    return dateStr;
+  }
+}
 
 export default function GroupScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const groupId = id ?? '';
 
+  const { data: myProfile } = useMyProfile();
   const { data: group, isLoading: groupLoading } = useGroup(groupId);
   const { data: members, isLoading: membersLoading } = useGroupMembers(groupId);
 
+  const [page, setPage] = useState(0);
+  const { data: rawDays, isLoading: daysLoading, isError: daysError, refetch: refetchDays } = useGroupDays(groupId, page);
+
+  const { data: blockedList } = useGetBlocked();
+  const blockedIds = useMemo(() => (blockedList ?? []).map((b) => b.blocked_id), [blockedList]);
+
+  // Hide days from blocked users
+  const days = useMemo(() => {
+    return (rawDays ?? []).filter((d) => !blockedIds.includes(d.userId));
+  }, [rawDays, blockedIds]);
+
   const [activeTab, setActiveTab] = useState<TabSelection>('days');
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const inviteSheetRef = useRef<BottomSheetModal>(null);
 
   const memberCount = members?.length ?? 0;
@@ -63,9 +104,7 @@ export default function GroupScreen() {
             onPress={() => router.back()}
             style={styles.backButton}
           />
-          <IconButton
-            onPress={handleOpenSettings}
-          >
+          <IconButton onPress={handleOpenSettings}>
             <View style={styles.moreIconRow}>
               <View style={styles.moreDot} />
               <View style={styles.moreDot} />
@@ -168,10 +207,145 @@ export default function GroupScreen() {
           </Pressable>
         </View>
 
-        {/* Tab Content */}
+        {/* ─── TAB CONTENT ─────────────────────────────────────────────────── */}
         {activeTab === 'days' ? (
-          <View style={styles.tabContent}>
-            <EmptyState message="No days yet. Tomorrow at 9:00, someone is chosen." />
+          <View style={styles.daysTabContent}>
+            {daysLoading ? (
+              /* Shimmer 3-Column Skeleton Grid */
+              <View style={styles.daysGrid}>
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.tile,
+                      { width: TILE_WIDTH, height: TILE_HEIGHT },
+                    ]}
+                  >
+                    <Skeleton width="100%" height={TILE_HEIGHT} borderRadius={0} />
+                  </View>
+                ))}
+              </View>
+            ) : daysError ? (
+              <View style={styles.errorBox}>
+                <AppText variant="body" color="secondary">
+                  Couldn’t load.
+                </AppText>
+                <TextButton label="Try again" onPress={() => refetchDays()} />
+              </View>
+            ) : days.length === 0 ? (
+              <EmptyState message="No days yet. Tomorrow at 9:00, someone is chosen." />
+            ) : (
+              /* 3-Column Edge-to-Edge Grid with 2-pt Gaps */
+              <View style={styles.daysGrid}>
+                {days.map((day) => {
+                  const isTodayLive = day.status === 'waiting';
+                  const isPosted = day.status === 'posted';
+                  const isMissed = day.status === 'missed';
+                  const isMe = day.userId === myProfile?.id;
+                  const targetVlogId = day.vlogId || day.pickId;
+
+                  if (isTodayLive) {
+                    // Tile Type 1: Today Live Filming Tile (graphite tile, LiveDot "Today")
+                    return (
+                      <Pressable
+                        key={day.pickDate || day.pickId}
+                        onPress={() => {
+                          if (isMe) {
+                            router.push({
+                              pathname: '/record/[groupId]',
+                              params: { groupId },
+                            });
+                          } else {
+                            setToastMessage(`${day.authorName ?? 'Someone'} is filming today.`);
+                          }
+                        }}
+                        style={[
+                          styles.tile,
+                          styles.todayTile,
+                          { width: TILE_WIDTH, height: TILE_HEIGHT },
+                        ]}
+                      >
+                        <View style={styles.todayTileContent}>
+                          <View style={styles.todayLiveRow}>
+                            <LiveDot size={7} />
+                            <AppText variant="caption" style={styles.todayLiveText}>
+                              Today
+                            </AppText>
+                          </View>
+                          <AppText variant="caption" color="secondary" style={styles.todayFilmingText}>
+                            Filming
+                          </AppText>
+                        </View>
+                      </Pressable>
+                    );
+                  }
+
+                  if (isPosted) {
+                    // Tile Type 2: Posted Day (first clip cover thumbnail + date badge)
+                    return (
+                      <Pressable
+                        key={day.pickDate || day.pickId}
+                        onPress={() => {
+                          if (targetVlogId) {
+                            router.push({
+                              pathname: '/vlog/[id]',
+                              params: { id: targetVlogId },
+                            });
+                          }
+                        }}
+                        style={[
+                          styles.tile,
+                          { width: TILE_WIDTH, height: TILE_HEIGHT },
+                        ]}
+                      >
+                        {day.coverSignedUrl ? (
+                          <Image
+                            source={{ uri: day.coverSignedUrl }}
+                            style={StyleSheet.absoluteFill}
+                            contentFit="cover"
+                            transition={200}
+                          />
+                        ) : (
+                          <View
+                            style={[
+                              StyleSheet.absoluteFill,
+                              { backgroundColor: Colors.surface2 },
+                            ]}
+                          />
+                        )}
+
+                        {/* Date Badge: e.g. "Sun 1" */}
+                        <View style={styles.tileDateBadge}>
+                          <AppText variant="caption" style={styles.tileDateText}>
+                            {formatTileDate(day.pickDate)}
+                          </AppText>
+                        </View>
+                      </Pressable>
+                    );
+                  }
+
+                  if (isMissed) {
+                    // Tile Type 3: Missed Day (near-black tile with a grey dash)
+                    return (
+                      <View
+                        key={day.pickDate || day.pickId}
+                        style={[
+                          styles.tile,
+                          styles.missedTile,
+                          { width: TILE_WIDTH, height: TILE_HEIGHT },
+                        ]}
+                      >
+                        <AppText variant="headline" color="secondary" style={styles.dashText}>
+                          —
+                        </AppText>
+                      </View>
+                    );
+                  }
+
+                  return null;
+                })}
+              </View>
+            )}
           </View>
         ) : (
           <View style={styles.tabContent}>
@@ -211,6 +385,14 @@ export default function GroupScreen() {
           inviteCode={group.invite_code}
         />
       )}
+
+      {toastMessage ? (
+        <Toast
+          message={toastMessage}
+          visible={!!toastMessage}
+          onHide={() => setToastMessage(null)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -323,7 +505,72 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     fontWeight: '600',
   },
+  daysTabContent: {
+    paddingTop: Spacing.xs,
+  },
   tabContent: {
     paddingTop: Spacing.xs,
+  },
+  // ─── Edge-to-edge 3-column Grid (2-pt gap) ──────────────────────────────────
+  daysGrid: {
+    marginHorizontal: -Spacing.xl,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: TILE_GAP,
+  },
+  tile: {
+    backgroundColor: Colors.surface1,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  todayTile: {
+    backgroundColor: Colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  todayTileContent: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  todayLiveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  todayLiveText: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
+    fontSize: 12,
+  },
+  todayFilmingText: {
+    fontSize: 11,
+  },
+  tileDateBadge: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  tileDateText: {
+    color: Colors.textPrimary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  missedTile: {
+    backgroundColor: '#161618',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dashText: {
+    color: Colors.textSecondary,
+    fontSize: 18,
+  },
+  errorBox: {
+    alignItems: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.s,
   },
 });
