@@ -37,27 +37,24 @@ interface UploadStoreState {
 
 const BACKOFF_DELAYS_MS = [2000, 5000, 15000, 60000];
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs = 45000, label = 'Operation'): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`${label} timed out after ${timeoutMs / 1000}s`)),
-        timeoutMs,
-      ),
-    ),
-  ]);
-}
+/**
+ * Synchronous module-level lock preventing duplicate parallel loops
+ * triggered on the same JS tick by multiple effects or triggers.
+ */
+let activeUploadLoop = false;
 
 /**
  * Stream binary file directly from disk into Supabase Storage using Expo's native C++/Kotlin uploader.
  * Bypasses the React Native JS bridge and networking polyfill to eliminate hangs and JS thread locks.
+ * Supports live progress tracking and cancels the native network stream if the timeout triggers.
  */
 async function uploadFileNative(
   bucket: string,
   storagePath: string,
   fileUri: string,
   contentType: string,
+  timeoutMs = 120000,
+  onProgress?: (fraction: number) => void,
 ): Promise<void> {
   const {
     data: { session },
@@ -66,19 +63,100 @@ async function uploadFileNative(
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
   const uploadUrl = `${supabaseUrl}/storage/v1/object/${bucket}/${storagePath}`;
 
-  const result = await LegacyFileSystem.uploadAsync(uploadUrl, fileUri, {
-    httpMethod: 'POST',
-    uploadType: LegacyFileSystem.FileSystemUploadType.BINARY_CONTENT,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
-      'Content-Type': contentType,
-      'x-upsert': 'true',
+  const uploadTask = LegacyFileSystem.createUploadTask(
+    uploadUrl,
+    fileUri,
+    {
+      httpMethod: 'POST',
+      uploadType: LegacyFileSystem.FileSystemUploadType.BINARY_CONTENT,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
+        'Content-Type': contentType,
+        'x-upsert': 'true',
+      },
     },
+    (progressData) => {
+      if (progressData.totalBytesExpectedToSend > 0 && onProgress) {
+        const fraction = Math.min(
+          1,
+          Math.max(0, progressData.totalBytesSent / progressData.totalBytesExpectedToSend),
+        );
+        onProgress(fraction);
+      }
+    },
+  );
+
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => {
+      console.warn(`[Upload Timeout] Cancelling native task after ${timeoutMs / 1000}s:`, storagePath);
+      void uploadTask.cancelAsync().catch(() => {});
+      reject(new Error(`Storage upload timed out after ${timeoutMs / 1000}s`));
+    }, timeoutMs);
   });
 
-  if (result.status < 200 || result.status >= 300) {
-    throw new Error(`Storage upload failed (${result.status}): ${result.body}`);
+  try {
+    const result = await Promise.race([uploadTask.uploadAsync(), timeoutPromise]);
+    if (!result || result.status < 200 || result.status >= 300) {
+      throw new Error(
+        `Storage upload failed (${result?.status ?? 'unknown'}): ${result?.body ?? ''}`,
+      );
+    }
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+}
+
+/**
+ * Safely upload small thumbnail (~90 KB).
+ * Android's native file streamer can throw java.io.IOException on files inside the VideoThumbnails cache directory.
+ * This helper first copies the thumbnail to documentDirectory for clean read permissions,
+ * and if native streaming still fails, falls back to base64 binary buffer via Supabase Storage JS.
+ */
+async function uploadThumbnailSafe(
+  storagePath: string,
+  localThumbUri: string,
+): Promise<void> {
+  const tempFileName = `thumb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+  const safeDest = `${LegacyFileSystem.documentDirectory ?? LegacyFileSystem.cacheDirectory}${tempFileName}`;
+  let tempCopied = false;
+
+  // Step 1: Copy to safe documentDirectory and upload natively
+  try {
+    await LegacyFileSystem.copyAsync({
+      from: localThumbUri,
+      to: safeDest,
+    });
+    tempCopied = true;
+    await uploadFileNative('clips', storagePath, safeDest, 'image/jpeg', 30000);
+    return;
+  } catch (nativeErr) {
+    console.warn('[Upload] Native safe thumb upload failed, falling back to base64 buffer:', nativeErr);
+  } finally {
+    if (tempCopied) {
+      void LegacyFileSystem.deleteAsync(safeDest, { idempotent: true }).catch(() => {});
+    }
+  }
+
+  // Step 2: Fallback to reading as base64 string and uploading via Supabase storage
+  try {
+    const base64 = await LegacyFileSystem.readAsStringAsync(localThumbUri, {
+      encoding: 'base64',
+    });
+    const binaryString = atob(base64);
+    const bytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    const { error } = await supabase.storage.from('clips').upload(storagePath, bytes, {
+      contentType: 'image/jpeg',
+      upsert: true,
+    });
+    if (error) throw error;
+    console.log('[Upload 2/3] Thumb uploaded successfully via fallback buffer!');
+  } catch (fallbackErr) {
+    console.warn('[Upload] Fallback thumbnail upload failed (non-fatal):', fallbackErr);
   }
 }
 
@@ -96,13 +174,27 @@ export const useUploadStore = create<UploadStoreState>()(
           retryCount: 0,
         };
 
+        const activePickId = clipData.pickId;
+
         set((state) => ({
-          queue: [...state.queue.filter((c) => c.id !== newClip.id), newClip],
+          // Auto-purge stale non-synced clips from previous pickIds
+          queue: [
+            ...state.queue.filter(
+              (c) => c.status === 'synced' || c.pickId === activePickId,
+            ),
+            newClip,
+          ],
+          // Reset isProcessing if no upload loop is currently active
+          isProcessing: activeUploadLoop ? state.isProcessing : false,
         }));
 
-        // Trigger queue processing immediately
+        // Clean dead clips and trigger queue processing immediately
         setTimeout(() => {
-          void get().processQueue();
+          void get()
+            .cleanDeadClips(activePickId)
+            .then(() => {
+              void get().processQueue();
+            });
         }, 50);
       },
 
@@ -129,12 +221,17 @@ export const useUploadStore = create<UploadStoreState>()(
 
       cleanDeadClips: async (pickId?: string) => {
         const currentQueue = get().queue;
-        const candidateClips = pickId
-          ? currentQueue.filter((c) => c.pickId === pickId && c.status !== 'synced')
-          : currentQueue.filter((c) => c.status !== 'synced');
-
         const deadIds: string[] = [];
-        for (const clip of candidateClips) {
+
+        for (const clip of currentQueue) {
+          if (clip.status === 'synced') continue;
+
+          // If pickId is passed, purge any non-synced clips from other picks
+          if (pickId && clip.pickId !== pickId) {
+            deadIds.push(clip.id);
+            continue;
+          }
+
           try {
             const info = await LegacyFileSystem.getInfoAsync(clip.localVideoUri);
             if (!info.exists) {
@@ -146,7 +243,7 @@ export const useUploadStore = create<UploadStoreState>()(
         }
 
         if (deadIds.length > 0) {
-          console.log('[Upload] Purged missing cache clips from queue:', deadIds);
+          console.log('[Upload] Purged dead / stale clips from queue:', deadIds);
           set((state) => ({
             queue: state.queue.filter((c) => !deadIds.includes(c.id)),
           }));
@@ -154,14 +251,16 @@ export const useUploadStore = create<UploadStoreState>()(
       },
 
       retryFailedForPick: (pickId: string) => {
-        // Reset all non-synced clips for this pick to queued and progress 0
         set((state) => ({
-          isProcessing: false,
-          queue: state.queue.map((c) =>
-            c.pickId === pickId && c.status !== 'synced'
-              ? { ...c, status: 'queued', progress: 0, retryCount: 0 }
-              : c,
-          ),
+          isProcessing: activeUploadLoop ? state.isProcessing : false,
+          // Purge non-synced clips from other picks, and reset failed/uploading clips for this pick to queued
+          queue: state.queue
+            .filter((c) => c.status === 'synced' || c.pickId === pickId)
+            .map((c) =>
+              c.pickId === pickId && c.status !== 'synced'
+                ? { ...c, status: 'queued' as const, progress: 0, retryCount: 0 }
+                : c,
+            ),
         }));
 
         setTimeout(() => {
@@ -174,17 +273,32 @@ export const useUploadStore = create<UploadStoreState>()(
       },
 
       processQueue: async () => {
-        if (get().isProcessing) return;
+        // Synchronous lock prevents duplicate parallel loops triggered on the same JS tick
+        if (activeUploadLoop) return;
+        activeUploadLoop = true;
         set({ isProcessing: true });
 
         try {
-          const currentQueue = get().queue;
-          const pendingClips = currentQueue.filter((c) => c.status !== 'synced');
+          while (true) {
+            const currentQueue = get().queue;
+            const pendingClips = currentQueue
+              .filter((c) => c.status !== 'synced')
+              .sort((a, b) => {
+                // Prioritize fresh clips (0 retries) before repeatedly failing ones
+                if (a.retryCount !== b.retryCount) {
+                  return a.retryCount - b.retryCount;
+                }
+                return a.position - b.position;
+              });
 
-          if (pendingClips.length === 0) return;
+            if (pendingClips.length === 0) break;
 
-          for (const clip of pendingClips) {
-            // 1. Verify local video file still exists
+            const clip = pendingClips[0];
+            // If the next candidate has failed status, break out of loop so backoff setTimeout handles it
+            if (clip.status === 'failed') break;
+
+            // 1. Verify local video file still exists & get file size in KB
+            let fileSizeKb = 0;
             try {
               const info = await LegacyFileSystem.getInfoAsync(clip.localVideoUri);
               if (!info.exists) {
@@ -198,6 +312,7 @@ export const useUploadStore = create<UploadStoreState>()(
                 }));
                 continue;
               }
+              fileSizeKb = info.size ? Math.round(info.size / 1024) : 0;
             } catch (fsErr) {
               console.warn('[Upload] Could not check file info:', fsErr);
             }
@@ -210,49 +325,49 @@ export const useUploadStore = create<UploadStoreState>()(
             }));
 
             try {
-              // 2. Stream video natively directly from disk into Supabase Storage
+              // 2. Stream video natively directly from disk into Supabase Storage (120s timeout)
               console.log(
-                '[Upload 1/3] Streaming video natively:',
+                `[Upload 1/3] Streaming video (${fileSizeKb} KB):`,
                 clip.localVideoUri,
                 clip.storagePath,
               );
-              await withTimeout(
-                uploadFileNative(
-                  'clips',
-                  clip.storagePath,
-                  clip.localVideoUri,
-                  'video/mp4',
-                ),
-                45000,
-                'Native video upload',
+              await uploadFileNative(
+                'clips',
+                clip.storagePath,
+                clip.localVideoUri,
+                'video/mp4',
+                120000,
+                (fraction) => {
+                  const progress = Math.round((0.1 + fraction * 0.75) * 100) / 100;
+                  set((state) => ({
+                    queue: state.queue.map((c) =>
+                      c.id === clip.id ? { ...c, progress } : c,
+                    ),
+                  }));
+                },
               );
 
               // Progress bump after video upload completes
               set((state) => ({
                 queue: state.queue.map((c) =>
-                  c.id === clip.id ? { ...c, progress: 0.65 } : c,
+                  c.id === clip.id ? { ...c, progress: 0.85 } : c,
                 ),
               }));
 
-              // 3. Stream thumbnail natively if present
+              // 3. Stream thumbnail safely if present (handles cache path permissions and base64 fallback)
               if (clip.localThumbUri) {
                 try {
                   const thumbInfo = await LegacyFileSystem.getInfoAsync(clip.localThumbUri);
                   if (thumbInfo.exists) {
+                    const thumbSizeKb = thumbInfo.size ? Math.round(thumbInfo.size / 1024) : 0;
                     console.log(
-                      '[Upload 2/3] Streaming thumb natively:',
+                      `[Upload 2/3] Streaming thumb (${thumbSizeKb} KB):`,
                       clip.localThumbUri,
                       clip.thumbStoragePath,
                     );
-                    await withTimeout(
-                      uploadFileNative(
-                        'clips',
-                        clip.thumbStoragePath,
-                        clip.localThumbUri,
-                        'image/jpeg',
-                      ),
-                      15000,
-                      'Native thumbnail upload',
+                    await uploadThumbnailSafe(
+                      clip.thumbStoragePath,
+                      clip.localThumbUri,
                     );
                   }
                 } catch (thumbErr) {
@@ -262,7 +377,7 @@ export const useUploadStore = create<UploadStoreState>()(
 
               set((state) => ({
                 queue: state.queue.map((c) =>
-                  c.id === clip.id ? { ...c, progress: 0.85 } : c,
+                  c.id === clip.id ? { ...c, progress: 0.95 } : c,
                 ),
               }));
 
@@ -318,6 +433,7 @@ export const useUploadStore = create<UploadStoreState>()(
             }
           }
         } finally {
+          activeUploadLoop = false;
           set({ isProcessing: false });
         }
       },
@@ -332,6 +448,7 @@ export const useUploadStore = create<UploadStoreState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
+          activeUploadLoop = false;
           state.isProcessing = false;
           // Reset any non-synced clip to queued with 0 progress and 0 retries so they try again immediately
           state.queue = state.queue.map((c) =>

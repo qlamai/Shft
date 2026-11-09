@@ -1,9 +1,12 @@
-# shft — Closed Beta & Release Playbook
+# shft — Store Release & Operations Playbook
 
 **Version: 1.0.0**  
 **Bundle Identifier / Package:** `com.shft.app`  
+**Android versionCode:** `1`  
+**iOS buildNumber:** `1`  
+**Runtime Policy:** `appVersion`
 
-This document describes how to build, test, and release the shft closed beta for Android and iOS using EAS (Expo Application Services).
+This document describes how to build, deploy, update, and manage releases for `shft` on Android (Google Play Console) and iOS (Apple App Store / TestFlight) using EAS (Expo Application Services) and EAS Update.
 
 ---
 
@@ -15,15 +18,15 @@ npx eas login
 npx eas whoami
 ```
 
-Link the project if not already linked:
+Verify your project linkage:
 ```powershell
 npx eas project:init
 ```
 
 ---
 
-## 2. Environment Variables & Secrets
-Ensure these environment variables are set in your local `.env` and configured in EAS Secrets for cloud builds:
+## 2. Environment Variables & EAS Secrets
+Ensure these environment variables are set in your local `.env` and uploaded to EAS Secrets for remote cloud builds:
 
 ```powershell
 npx eas secret:create --name EXPO_PUBLIC_SUPABASE_URL --value "https://aiqcxtixbbrmboowrxyg.supabase.co" --type string
@@ -34,58 +37,117 @@ npx eas secret:create --name EXPO_PUBLIC_POSTHOG_KEY --value "<your_posthog_key>
 
 ---
 
-## 3. Build Profiles (eas.json)
+## 3. Build Profiles (`eas.json`)
 
-| Profile | Target | Artifact | Use Case |
-| :--- | :--- | :--- | :--- |
-| **`development`** | Android / iOS | Dev Client APK / .app | Debugging native code with hot reload |
-| **`preview`** | Android / iOS | Standalone **APK** / Ad-hoc IPA | Direct install on Android phones for internal closed beta testers |
-| **`production`** | Android / iOS | **AAB** / App Store IPA | Google Play Console Closed Testing track & Apple TestFlight |
+| Profile | Channel | Target | Artifact | Use Case |
+| :--- | :--- | :--- | :--- | :--- |
+| **`development`** | — | Android / iOS | Dev Client APK / .app | Debugging native code with hot reload |
+| **`preview`** | `preview` | Android / iOS | Standalone **APK** / Ad-hoc IPA | Direct install on Android phones for internal closed beta testers |
+| **`production`** | `production` | Android / iOS | **AAB** / App Store IPA | Google Play Console & Apple App Store / TestFlight |
 
 ---
 
-## 4. Building the Closed Beta
+## 4. Building Binaries (`eas build`)
 
-### A. Direct Install APK (Fastest for testing on Android phone)
-To build an installable Android `.apk` file that testers can install directly without Google Play:
+### A. Android Internal Testing APK (`preview`)
+Build an installable `.apk` file for direct phone side-loading without Google Play:
 ```powershell
 npx eas build --platform android --profile preview
 ```
-*When the build finishes, EAS will output a download link and a QR code you can scan on your phone to install.*
+*When complete, scan the terminal QR code or open the download link directly on your phone.*
 
-### B. Google Play Console Closed Testing Track (.aab)
-To build an Android App Bundle (`.aab`) for Google Play Closed Testing:
+### B. Google Play Store Release (`production`)
+Build an Android App Bundle (`.aab`) signed for Google Play:
 ```powershell
 npx eas build --platform android --profile production
 ```
-Once built:
-1. Download the `.aab` from your Expo dashboard.
-2. Go to **Google Play Console → Select shft → Testing → Closed testing**.
-3. Create a new release, upload the `.aab`, write release notes, and roll out to your closed testers email list.
 
-### C. iOS TestFlight (Production Profile)
-To build and submit to Apple TestFlight:
+### C. Apple App Store / TestFlight Release (`production`)
+Build an iOS IPA signed with Apple Distribution Certificates:
 ```powershell
+npx eas build --platform ios --profile production
+```
+
+---
+
+## 5. Submitting to App Stores (`eas submit`)
+
+### A. Google Play Console Submission
+Submit the latest production `.aab` to Google Play Console:
+```powershell
+npx eas submit --platform android --profile production
+```
+*(Optionally provide `--track closed` or `--track internal` to direct the upload to a specific test track).*
+
+### B. Apple App Store Submission
+Submit the latest iOS build to TestFlight & App Store Connect:
+```powershell
+npx eas submit --platform ios --profile production
+```
+
+### Combined Single-Command Build & Submit:
+```powershell
+# Android production build + submit
+npx eas build --platform android --profile production --auto-submit
+
+# iOS production build + submit
 npx eas build --platform ios --profile production --auto-submit
 ```
 
 ---
 
-## 5. Local Prebuild Verification (Optional)
-If you want to verify Android native code generation locally before triggering cloud builds:
+## 6. Over-The-Air (OTA) Updates (`expo-updates` / EAS Update)
+
+`shft` is configured with `runtimeVersion: { "policy": "appVersion" }`. When you push an OTA update, devices running that binary version receive the update silently in the background on next launch without needing store review.
+
+### A. Push Update to Production
 ```powershell
-npx expo prebuild --clean
+npx eas update --branch production --message "Fix: Smooth thumbnail upload fallback"
+```
+
+### B. Push Update to Preview Testers
+```powershell
+npx eas update --branch preview --message "Feature: UI polish on review day"
+```
+
+### C. Viewing Active Deployments
+```powershell
+npx eas update:list
 ```
 
 ---
 
-## 6. Closed Beta Testing Checklist
-Before inviting external testers:
-1. [ ] **First-post gate**: New user sees Community Guidelines on first post and can agree.
-2. [ ] **Camera 10-clip limit**: Record button dims and prevents an 11th clip.
-3. [ ] **Native streaming uploads**: Clips upload reliably without thread freeze.
-4. [ ] **Stories player gestures**: Tap left/right to navigate, hold to pause, swipe down to close, swipe up for comments.
-5. [ ] **Reporting & Blocking**: "…" menu allows reporting content with 24-hr review guarantee and blocking abusive users.
-6. [ ] **Offline Bar**: Airplane mode reveals top graphite offline indicator banner.
-7. [ ] **Account Deletion**: User can type `DELETE` in Settings to permanently purge their account and data.
+## 7. Decision Matrix: OTA Update vs. New Store Binary Build
 
+Use this guide to determine whether your changes can be deployed immediately via OTA or require a new `eas build` and store review submission:
+
+| Change Type | Can Use OTA? (`eas update`) | Requires Full Binary Build? (`eas build`) |
+| :--- | :---: | :---: |
+| **JavaScript / TypeScript logic changes** | ✅ Yes | ❌ No |
+| **React components & UI layout updates** | ✅ Yes | ❌ No |
+| **Zustand stores, cache rules, hooks** | ✅ Yes | ❌ No |
+| **Styles, colors, typography, margins** | ✅ Yes | ❌ No |
+| **Bundled static assets (PNGs, icons in src)** | ✅ Yes | ❌ No |
+| **Bug fixes in Supabase API calls / queries** | ✅ Yes | ❌ No |
+| **Adding or upgrading a native module** (e.g. `npx expo install ...`) | ❌ No | ✅ **Yes** |
+| **Updating Expo SDK** (e.g. SDK 58 → 59) | ❌ No | ✅ **Yes** |
+| **Modifying permissions or plugins in `app.json`** | ❌ No | ✅ **Yes** |
+| **Modifying App Icon, Splash, or Adaptive Icons** | ❌ No | ✅ **Yes** |
+| **Bumping `versionCode` or `buildNumber`** | ❌ No | ✅ **Yes** |
+
+> [!IMPORTANT]
+> If you publish an OTA update containing native API calls that do not exist in the installed native binary, the app will throw a fatal error. Always create a new binary build when adding or changing native dependencies.
+
+---
+
+## 8. Store Release Verification Checklist
+Before rolling out 1.0.0 to 100% of users:
+1. [ ] **9:00 AM Reveal Screen**: Banner appears for picked user; camera unlocks.
+2. [ ] **Multi-clip Limit**: Exact 10-moment cap enforced; no 11th clip can be recorded.
+3. [ ] **Video Bitrate**: Viewfinder records 720p @ 2 Mbps (~2.5 MB per 10s clip).
+4. [ ] **Live Upload Progress**: Overlay shows granular byte progress from `10%` to `100%`.
+5. [ ] **Resilient Thumbnails**: `.jpg` uploads reliably through documentDirectory copy and base64 fallback.
+6. [ ] **Gestures & Player**: Hold to pause, tap right/left, swipe down to dismiss, swipe up for comments.
+7. [ ] **Safety & Moderation**: "…" menu allows Reporting (24-hr guarantee) and Blocking (instant hide).
+8. [ ] **Account Deletion**: User can type `DELETE` in Settings to wipe all data.
+9. [ ] **Offline Bar**: Offline banner surfaces in airplane mode.

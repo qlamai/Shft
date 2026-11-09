@@ -324,6 +324,7 @@ export default function RecordScreen() {
 
       const recordPromise = cameraRef.current.recordAsync({
         maxDuration: MAX_DURATION_SEC,
+        ...({ videoBitrate: 2_000_000 } as any),
       });
 
       const videoResult = await recordPromise;
@@ -667,6 +668,8 @@ export default function RecordScreen() {
             ref={cameraRef}
             style={StyleSheet.absoluteFill}
             mode="video"
+            videoQuality="720p"
+            videoBitrate={2_000_000}
             facing={facing}
             enableTorch={torch}
           />

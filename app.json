@@ -11,16 +11,29 @@
       "resizeMode": "contain",
       "backgroundColor": "#000000"
     },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "fallbackToCacheTimeout": 0
+    },
     "assetBundlePatterns": [
       "**/*"
     ],
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.shft.app",
-      "icon": "./assets/images/icon.png"
+      "buildNumber": "1",
+      "icon": "./assets/images/icon.png",
+      "infoPlist": {
+        "NSCameraUsageDescription": "shft uses the camera to record your day when it's your turn.",
+        "NSMicrophoneUsageDescription": "shft records sound with your clips.",
+        "NSPhotoLibraryUsageDescription": "shft lets you choose a profile photo."
+      }
     },
     "android": {
       "package": "com.shft.app",
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#000000",
@@ -37,8 +50,14 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "To film your day when it's your turn.",
-          "microphonePermission": "To record audio when filming your day."
+          "cameraPermission": "shft uses the camera to record your day when it's your turn.",
+          "microphonePermission": "shft records sound with your clips."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "shft lets you choose a profile photo."
         }
       ],
       "expo-audio",
