@@ -16,7 +16,12 @@ import {
 } from '@expo-google-fonts/inter';
 import { supabase } from '@/lib/supabase';
 import { syncPushToken, setupNotificationListeners } from '@/lib/notifications';
+import { initSentry } from '@/lib/sentry';
+import { OfflineBar } from '@/components/OfflineBar';
 import { Colors } from '@/theme';
+
+// Initialize safe crash reporting
+initSentry();
 
 // Keep splash screen visible while fonts load
 SplashScreen.preventAutoHideAsync();
@@ -112,6 +117,7 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <BottomSheetModalProvider>
             <StatusBar style="light" />
+            <OfflineBar />
             <AuthWatcher />
             <Stack
               screenOptions={{

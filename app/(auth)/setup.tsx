@@ -19,6 +19,7 @@ import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { Toast } from '@/components/Toast';
 import { uploadAvatar, upsertMyProfile, isUsernameAvailable } from '@/lib/api';
+import { track } from '@/lib/analytics';
 import { Colors, Spacing, Radii } from '@/theme';
 
 const USERNAME_REGEX = /^[a-z0-9_.]{3,20}$/;
@@ -142,6 +143,8 @@ export default function SetupScreen() {
         username: username.trim().toLowerCase(),
         avatar_url: finalAvatarUrl,
       });
+
+      void track('profile_completed', { hasAvatar: !!finalAvatarUrl });
 
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       router.replace('/(auth)/permissions');

@@ -37,6 +37,7 @@ export function Avatar({
         <Image
           source={source}
           contentFit="cover"
+          cachePolicy="memory-disk"
           transition={200}
           style={StyleSheet.absoluteFill}
         />

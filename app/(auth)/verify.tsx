@@ -23,6 +23,7 @@ import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
 import { supabase } from '@/lib/supabase';
 import { getMyProfile } from '@/lib/api';
+import { track } from '@/lib/analytics';
 import { Colors, Spacing } from '@/theme';
 
 const CODE_LENGTH = 6;
@@ -87,6 +88,7 @@ export default function VerifyScreen() {
       }
 
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      void track('signed_up', { method: 'otp' });
 
       // Check if profile exists for this user
       try {

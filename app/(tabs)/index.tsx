@@ -36,6 +36,7 @@ import {
 import { useGroupToday } from '@/hooks/useVlogs';
 import { useGetBlocked } from '@/hooks/useSocial';
 import { getGroupToday, type Group } from '@/lib/api';
+import { track } from '@/lib/analytics';
 import { useAppStore } from '@/store/useAppStore';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -270,6 +271,8 @@ export default function TodayScreen() {
         name: trimmed,
         color: selectedColor,
       });
+
+      void track('group_created', { groupId: group.id });
 
       createSheetRef.current?.dismiss();
       setCreatedGroup(group);

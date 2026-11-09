@@ -21,6 +21,7 @@ export interface AppTextProps {
   children: React.ReactNode;
   numberOfLines?: number;
   tabular?: boolean;
+  maxFontSizeMultiplier?: number;
 }
 
 const androidFontByWeight: Record<string, string> = {
@@ -37,6 +38,7 @@ export function AppText({
   children,
   numberOfLines,
   tabular = false,
+  maxFontSizeMultiplier = 1.3,
 }: AppTextProps) {
   const typo = Typography[variant];
   const textColor =
@@ -52,6 +54,7 @@ export function AppText({
   return (
     <Text
       numberOfLines={numberOfLines}
+      maxFontSizeMultiplier={maxFontSizeMultiplier}
       style={[
         styles.base,
         typo,

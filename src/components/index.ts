@@ -19,4 +19,5 @@ export * from './InviteSheet';
 export * from './ReportSheet';
 export * from './CommunityGuidelinesSheet';
 export * from './ModerationActionSheet';
+export * from './OfflineBar';
 

@@ -10,6 +10,7 @@ import { useRouter } from 'expo-router';
 import { savePushToken } from '@/lib/api';
 import { supabase } from '@/lib/supabase';
 import { useAppStore } from '@/store/useAppStore';
+import { track } from '@/lib/analytics';
 
 type AppRouter = ReturnType<typeof useRouter>;
 
@@ -109,6 +110,9 @@ export function setupNotificationListeners(router: AppRouter): () => void {
   // 1. Cold start: check if app was opened via tapping a notification
   Notifications.getLastNotificationResponseAsync().then((response) => {
     if (response) {
+      void track('reminder_opened', {
+        type: String(response.notification.request.content.data?.type ?? 'cold_start'),
+      });
       const url = response.notification.request.content.data?.url;
       if (typeof url === 'string' && url.length > 0) {
         setTimeout(() => {
@@ -121,6 +125,9 @@ export function setupNotificationListeners(router: AppRouter): () => void {
   // 2. Foreground / background notification tap listener
   const subscription = Notifications.addNotificationResponseReceivedListener(
     (response) => {
+      void track('reminder_opened', {
+        type: String(response.notification.request.content.data?.type ?? 'push'),
+      });
       const url = response.notification.request.content.data?.url;
       if (typeof url === 'string' && url.length > 0) {
         router.push(url as never);

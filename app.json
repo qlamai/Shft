@@ -5,7 +5,9 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
+    "icon": "./assets/images/icon.png",
     "splash": {
+      "image": "./assets/images/splash-icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#000000"
     },
@@ -14,13 +16,16 @@
     ],
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.shft.app"
+      "bundleIdentifier": "com.shft.app",
+      "icon": "./assets/images/icon.png"
     },
     "android": {
+      "package": "com.shft.app",
       "adaptiveIcon": {
-        "backgroundColor": "#000000"
-      },
-      "package": "com.shft.app"
+        "foregroundImage": "./assets/images/adaptive-icon.png",
+        "backgroundColor": "#000000",
+        "monochromeImage": "./assets/images/monochrome-icon.png"
+      }
     },
     "web": {
       "bundler": "metro"
@@ -41,6 +46,13 @@
         "expo-notifications",
         {
           "color": "#FF9F0A"
+        }
+      ],
+      [
+        "@sentry/react-native/expo",
+        {
+          "organization": "shft",
+          "project": "shft-app"
         }
       ]
     ],

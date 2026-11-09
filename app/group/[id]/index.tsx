@@ -333,6 +333,7 @@ export default function GroupScreen() {
                             source={{ uri: day.coverSignedUrl }}
                             style={StyleSheet.absoluteFill}
                             contentFit="cover"
+                            cachePolicy="memory-disk"
                             transition={200}
                           />
                         ) : (

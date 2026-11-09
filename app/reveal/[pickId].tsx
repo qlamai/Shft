@@ -22,8 +22,10 @@ import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
+import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
+import { track } from '@/lib/analytics';
 
 import { useMyProfile } from '@/hooks/useProfile';
 import { useDailyPick } from '@/hooks/useVlogs';
@@ -47,8 +49,10 @@ export default function RevealScreen() {
   useEffect(() => {
     if (pickId) {
       markPickSeen(pickId);
+      const isMe = pick?.user_id === myProfile?.id;
+      void track('reveal_seen', { pickId, isMe });
     }
-  }, [pickId, markPickSeen]);
+  }, [pickId, pick, myProfile, markPickSeen]);
 
   // Check accessibility reduce motion setting
   useEffect(() => {
@@ -198,7 +202,7 @@ export default function RevealScreen() {
   if (isLoading || !pick) {
     return (
       <SafeAreaView style={styles.loadingContainer}>
-        <ActivityIndicator color={Colors.textSecondary} />
+        <Skeleton width={180} height={20} borderRadius={10} />
       </SafeAreaView>
     );
   }

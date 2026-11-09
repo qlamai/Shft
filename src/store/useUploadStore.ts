@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
 import { addClipRow } from '@/lib/api';
+import { track } from '@/lib/analytics';
 
 export interface QueuedClip {
   id: string; // random UUID
@@ -292,6 +293,7 @@ export const useUploadStore = create<UploadStoreState>()(
             } catch (err) {
               console.warn('[Upload Retry]', err);
               const nextRetry = clip.retryCount + 1;
+              void track('clip_upload_failed', { pickId: clip.pickId, retryCount: nextRetry });
               const delay =
                 BACKOFF_DELAYS_MS[
                   Math.min(nextRetry - 1, BACKOFF_DELAYS_MS.length - 1)

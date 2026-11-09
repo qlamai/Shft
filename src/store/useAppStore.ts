@@ -17,6 +17,10 @@ interface AppState {
   soundsEnabled: boolean;
   setSoundsEnabled: (enabled: boolean) => void;
 
+  // Privacy-first analytics setting (enabled by default)
+  analyticsEnabled: boolean;
+  setAnalyticsEnabled: (enabled: boolean) => void;
+
   // Seen reveals (each reveal plays once per pickId)
   seenPickIds: string[];
   markPickSeen: (pickId: string) => void;
@@ -44,6 +48,9 @@ export const useAppStore = create<AppState>()(
 
       soundsEnabled: false,
       setSoundsEnabled: (enabled) => set({ soundsEnabled: enabled }),
+
+      analyticsEnabled: true,
+      setAnalyticsEnabled: (enabled) => set({ analyticsEnabled: enabled }),
 
       seenPickIds: [],
       markPickSeen: (pickId) => {

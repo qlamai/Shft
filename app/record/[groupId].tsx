@@ -45,6 +45,7 @@ import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
 import { useAppStore } from '@/store/useAppStore';
 import { postVlog, notifyVlogPosted, deleteClip } from '@/lib/api';
+import { track } from '@/lib/analytics';
 import { Colors, Spacing, Radii } from '@/theme';
 
 const MAX_CLIPS = 10;
@@ -431,6 +432,12 @@ export default function RecordScreen() {
         recordedAt: new Date(recordStartTimeRef.current).toISOString(),
       });
 
+      void track('clip_recorded', {
+        pickId,
+        durationSec: elapsedSec,
+        position: totalClipCount + 1,
+      });
+
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch {
       setToastMessage('Couldn’t save clip.');
@@ -475,6 +482,8 @@ export default function RecordScreen() {
         pickId,
         caption: caption.trim() || null,
       });
+
+      void track('vlog_posted', { vlogId, clipCount: totalClipCount });
 
       // Fire push notification in background
       notifyVlogPosted(vlogId).catch(() => {});
@@ -586,6 +595,7 @@ export default function RecordScreen() {
                       source={{ uri: clip.localThumbUri }}
                       style={styles.clipThumbImage}
                       contentFit="cover"
+                      cachePolicy="memory-disk"
                     />
                     {(clip.status === 'uploading' || clip.status === 'queued') && (
                       <View style={styles.uploadingOverlay}>
@@ -775,6 +785,7 @@ export default function RecordScreen() {
                         source={{ uri: lastThumbnailUri }}
                         style={styles.lastThumbImage}
                         contentFit="cover"
+                        cachePolicy="memory-disk"
                       />
                     </Pressable>
                   ) : (

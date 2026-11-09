@@ -12,6 +12,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { BottomSheetModal } from '@gorhom/bottom-sheet';
 import * as WebBrowser from 'expo-web-browser';
+import Constants from 'expo-constants';
+import * as Device from 'expo-device';
 
 import { AppText } from '@/components/AppText';
 import { TextButton } from '@/components/TextButton';
@@ -23,12 +25,15 @@ import { Haptics } from '@/lib/haptics';
 import { useAppStore } from '@/store/useAppStore';
 import { useUploadStore } from '@/store/useUploadStore';
 import { useDeleteAccount } from '@/hooks/useSocial';
+import { track } from '@/lib/analytics';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function SettingsScreen() {
   const router = useRouter();
   const soundsEnabled = useAppStore((state) => state.soundsEnabled);
   const setSoundsEnabled = useAppStore((state) => state.setSoundsEnabled);
+  const analyticsEnabled = useAppStore((state) => state.analyticsEnabled);
+  const setAnalyticsEnabled = useAppStore((state) => state.setAnalyticsEnabled);
   const resetOnboardingFlags = useAppStore((state) => state.resetOnboardingFlags);
   const clearStuckClips = useUploadStore((state) => state.clearStuckClips);
 
@@ -47,6 +52,30 @@ export default function SettingsScreen() {
   const handleToggleSounds = (val: boolean) => {
     void Haptics.selectionAsync().catch(() => {});
     setSoundsEnabled(val);
+  };
+
+  const handleToggleAnalytics = (val: boolean) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setAnalyticsEnabled(val);
+  };
+
+  const handleSendFeedback = async () => {
+    void Haptics.selectionAsync().catch(() => {});
+    const appVersion = Constants.expoConfig?.version ?? '1.0.0';
+    const deviceModel = Device.modelName ?? 'Unknown Device';
+    const osVersion = `${Platform.OS} ${Platform.Version}`;
+
+    const subject = encodeURIComponent(`shft Feedback (v${appVersion})`);
+    const body = encodeURIComponent(
+      `\n\n---\nApp Version: ${appVersion}\nDevice: ${deviceModel}\nOS: ${osVersion}\n`,
+    );
+    const mailtoUrl = `mailto:tapinggamer6@gmail.com?subject=${subject}&body=${body}`;
+
+    try {
+      await Linking.openURL(mailtoUrl);
+    } catch {
+      setToastMessage('Could not open mail client.');
+    }
   };
 
   const handleOpenLegalDoc = async (docType: 'privacy' | 'terms' | 'guidelines') => {
@@ -79,6 +108,7 @@ export default function SettingsScreen() {
       await deleteAccountMutation.mutateAsync();
       resetOnboardingFlags();
       clearStuckClips();
+      void track('account_deleted');
       deleteSheetRef.current?.dismiss();
       router.replace('/(auth)/welcome');
     } catch (err: unknown) {
@@ -119,14 +149,26 @@ export default function SettingsScreen() {
             onSwitchChange={handleToggleSounds}
           />
           <ListRow
+            title="Analytics"
+            subtitle="Share anonymous usage events"
+            switchValue={analyticsEnabled}
+            onSwitchChange={handleToggleAnalytics}
+          />
+          <ListRow
             title="Blocked people"
             subtitle="Manage blocked members"
             showChevron
-            isLast
             onPress={() => {
               void Haptics.selectionAsync().catch(() => {});
               router.push('/blocked' as never);
             }}
+          />
+          <ListRow
+            title="Send feedback"
+            subtitle="Email the team"
+            showChevron
+            isLast
+            onPress={handleSendFeedback}
           />
         </GroupedList>
 

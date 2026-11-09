@@ -9,6 +9,7 @@ import { PrimaryButton } from './PrimaryButton';
 import { TextButton } from './TextButton';
 import { Toast } from './Toast';
 import { Haptics } from '@/lib/haptics';
+import { track } from '@/lib/analytics';
 import { Colors, Spacing } from '@/theme';
 
 export interface InviteSheetProps {
@@ -26,6 +27,7 @@ export const InviteSheet = forwardRef<BottomSheetModal, InviteSheetProps>(
     const handleCopy = async () => {
       void Haptics.selectionAsync().catch(() => {});
       await Clipboard.setStringAsync(inviteCode);
+      void track('invite_shared');
       setToastMessage('Copied');
     };
 
@@ -35,6 +37,7 @@ export const InviteSheet = forwardRef<BottomSheetModal, InviteSheetProps>(
         await Share.share({
           message: shareText,
         });
+        void track('invite_shared');
       } catch {
         // Dismissed or unsupported
       }

@@ -24,6 +24,7 @@ import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 import { joinGroup } from '@/lib/api';
 import { groupKeys } from '@/hooks/useGroups';
+import { track } from '@/lib/analytics';
 import { Colors, Spacing } from '@/theme';
 
 const CODE_LENGTH = 8;
@@ -76,6 +77,7 @@ export default function JoinGroupScreen() {
 
     try {
       const groupId = await joinGroup(cleanCode);
+      void track('group_joined', { groupId });
       void Haptics.notificationAsync(
         Haptics.NotificationFeedbackType.Success,
       ).catch(() => {});

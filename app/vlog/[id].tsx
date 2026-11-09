@@ -42,6 +42,8 @@ import { Toast } from '@/components/Toast';
 import { ReportSheet, ReportTarget } from '@/components/ReportSheet';
 import { ModerationActionSheet, ModerationTarget } from '@/components/ModerationActionSheet';
 import { Haptics } from '@/lib/haptics';
+import { track } from '@/lib/analytics';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
 
 import { useMyProfile } from '@/hooks/useProfile';
@@ -132,10 +134,11 @@ export default function VlogScreen() {
   const [newCommentText, setNewCommentText] = useState('');
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
 
-  // Mark viewed on mount
+  // Mark viewed and track vlog open on mount
   useEffect(() => {
     if (actualVlogId) {
       markViewedMutation.mutate(actualVlogId);
+      void track('vlog_opened', { vlogId: actualVlogId });
     }
   }, [actualVlogId]);
 
@@ -218,8 +221,9 @@ export default function VlogScreen() {
     } else {
       setIsEnded(true);
       player.pause();
+      void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipList.length });
     }
-  }, [currentClipIndex, clipList.length, player, startControlsTimer]);
+  }, [currentClipIndex, clipList.length, player, startControlsTimer, actualVlogId]);
 
   const goToPrevClip = useCallback(() => {
     if (player.currentTime > 1.5) {
@@ -251,6 +255,33 @@ export default function VlogScreen() {
     }
   }, [clipList, player, startControlsTimer]);
 
+  const cachedLocalUriMapRef = useRef<Map<string, string>>(new Map());
+
+  // Background pre-cache next clip to avoid buffering pauses
+  useEffect(() => {
+    if (!nextClipItem?.signedUrl || isEnded) return;
+    const nextUrl = nextClipItem.signedUrl;
+    const clipId = nextClipItem.clip.id;
+    const localTarget = `${LegacyFileSystem.cacheDirectory}clip_${clipId}.mp4`;
+
+    if (cachedLocalUriMapRef.current.has(nextUrl)) return;
+
+    let isMounted = true;
+    void LegacyFileSystem.downloadAsync(nextUrl, localTarget)
+      .then((res) => {
+        if (isMounted && res.status === 200) {
+          cachedLocalUriMapRef.current.set(nextUrl, res.uri);
+        }
+      })
+      .catch(() => {
+        // Non-critical background pre-cache failure
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [nextClipItem, isEnded]);
+
   // Load / switch clips with replaceAsync asynchronously
   useEffect(() => {
     if (!currentClipUrl || isEnded) return;
@@ -261,7 +292,8 @@ export default function VlogScreen() {
 
     const loadAndPlay = async () => {
       try {
-        await player.replaceAsync({ uri: currentClipUrl });
+        const targetUri = cachedLocalUriMapRef.current.get(currentClipUrl) || currentClipUrl;
+        await player.replaceAsync({ uri: targetUri });
         if (!isCancelled) {
           player.play();
         }
@@ -385,6 +417,7 @@ export default function VlogScreen() {
       unreactMutation.mutate({ vlogId: actualVlogId, emoji: 'heart' });
     } else {
       reactMutation.mutate({ vlogId: actualVlogId, emoji: 'heart' });
+      void track('reaction_added', { vlogId: actualVlogId, reactionType: 'heart' });
     }
   };
 
@@ -395,6 +428,7 @@ export default function VlogScreen() {
       unreactMutation.mutate({ vlogId: actualVlogId, emoji: key });
     } else {
       reactMutation.mutate({ vlogId: actualVlogId, emoji: key });
+      void track('reaction_added', { vlogId: actualVlogId, reactionType: key });
     }
   };
 
@@ -406,6 +440,7 @@ export default function VlogScreen() {
     setIsSubmittingComment(true);
     try {
       await addCommentMutation.mutateAsync({ vlogId: actualVlogId, body: text });
+      void track('comment_added', { vlogId: actualVlogId });
       setNewCommentText('');
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch {
@@ -518,6 +553,7 @@ export default function VlogScreen() {
             source={{ uri: currentClipItem.thumbSignedUrl }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
+            cachePolicy="memory-disk"
           />
         ) : null}
         <VideoView
