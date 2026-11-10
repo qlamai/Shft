@@ -28,6 +28,9 @@ import { Colors, Spacing } from '@/theme';
 
 const CODE_LENGTH = 6;
 const RESEND_COOLDOWN_SEC = 30;
+const DEMO_EMAIL = 'demo@shft.app';
+const DEMO_CODE = '123456';
+const DEMO_PASSWORD = 'shft-demo-reviewer-2026';
 
 export default function VerifyScreen() {
   const router = useRouter();
@@ -71,6 +74,85 @@ export default function VerifyScreen() {
   const handleVerify = async (tokenToVerify: string) => {
     if (loading) return;
     setLoading(true);
+
+    const isDemo = email.trim().toLowerCase() === DEMO_EMAIL;
+
+    // Demo Reviewer Account: authenticate directly without SMTP
+    if (isDemo) {
+      if (tokenToVerify !== DEMO_CODE) {
+        triggerShake();
+        setToastMessage('Incorrect code. Use 123456 for demo.');
+        setCode('');
+        setLoading(false);
+        return;
+      }
+
+      try {
+        let activeSession = (
+          await supabase.auth.signInWithPassword({
+            email: DEMO_EMAIL,
+            password: DEMO_PASSWORD,
+          })
+        ).data?.session;
+
+        // If signIn fails (e.g. user does not exist in auth.users yet), attempt signUp
+        if (!activeSession) {
+          console.log('[Demo Auth] Attempting auto-signUp for demo user...');
+          const { data: signUpData, error: signUpError } =
+            await supabase.auth.signUp({
+              email: DEMO_EMAIL,
+              password: DEMO_PASSWORD,
+            });
+
+          if (signUpData?.session) {
+            activeSession = signUpData.session;
+          } else {
+            // Retry login after signUp attempt
+            const retryRes = await supabase.auth.signInWithPassword({
+              email: DEMO_EMAIL,
+              password: DEMO_PASSWORD,
+            });
+            activeSession = retryRes.data?.session;
+
+            if (!activeSession && signUpError) {
+              console.warn('[Demo Auth] Auto-signUp failed:', signUpError.message);
+            }
+          }
+        }
+
+        if (!activeSession) {
+          triggerShake();
+          setToastMessage(
+            'Demo user not seeded yet. Run the SQL snippet in docs/APP_REVIEW_NOTES.md in Supabase SQL Editor.',
+          );
+          setCode('');
+          setLoading(false);
+          return;
+        }
+
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        void track('signed_up', { method: 'demo' });
+
+        try {
+          const profile = await getMyProfile();
+          if (profile?.username) {
+            router.replace('/(tabs)');
+          } else {
+            router.replace('/(auth)/setup');
+          }
+        } catch {
+          router.replace('/(auth)/setup');
+        }
+        return;
+      } catch (err: unknown) {
+        triggerShake();
+        const msg = err instanceof Error ? err.message : 'Demo sign in failed.';
+        setToastMessage(msg);
+        setCode('');
+        setLoading(false);
+        return;
+      }
+    }
 
     try {
       const { data, error } = await supabase.auth.verifyOtp({
@@ -122,13 +204,31 @@ export default function VerifyScreen() {
 
   const handleResend = async () => {
     if (countdown > 0) return;
+
+    if (email.trim().toLowerCase() === DEMO_EMAIL) {
+      setCountdown(RESEND_COOLDOWN_SEC);
+      setToastMessage('Demo code is 123456');
+      setCode('');
+      inputRef.current?.focus();
+      return;
+    }
+
     try {
       const { error } = await supabase.auth.signInWithOtp({
         email,
         options: { shouldCreateUser: true },
       });
       if (error) {
-        setToastMessage(error.message);
+        const errorMsg = error.message.toLowerCase();
+        if (
+          errorMsg.includes('rate limit') ||
+          errorMsg.includes('error sending confirmation email') ||
+          errorMsg.includes('over_email_send_rate_limit')
+        ) {
+          setToastMessage('Email service busy. Please wait a moment before requesting another code.');
+        } else {
+          setToastMessage(error.message);
+        }
       } else {
         setCountdown(RESEND_COOLDOWN_SEC);
         setToastMessage('New code sent.');

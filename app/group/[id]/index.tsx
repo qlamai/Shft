@@ -1,7 +1,7 @@
 // app/group/[id]/index.tsx
 // Group detail screen with Days grid (3-column, edge-to-edge, 2-pt gap) and People tab.
 
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View,
   StyleSheet,
@@ -13,6 +13,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { Image } from 'expo-image';
+import * as VideoThumbnails from 'expo-video-thumbnails';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
+import { supabase } from '@/lib/supabase';
 
 import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
@@ -52,6 +55,88 @@ function formatTileDate(dateStr: string): string {
   } catch {
     return dateStr;
   }
+}
+
+function DayTileCover({
+  coverSignedUrl,
+  videoSignedUrl,
+  thumbStoragePath,
+}: {
+  coverSignedUrl?: string;
+  videoSignedUrl?: string;
+  thumbStoragePath?: string;
+}) {
+  const [imageUri, setImageUri] = useState<string | undefined>(coverSignedUrl);
+  const [loadFailed, setLoadFailed] = useState(!coverSignedUrl);
+
+  useEffect(() => {
+    setImageUri(coverSignedUrl);
+    setLoadFailed(!coverSignedUrl);
+  }, [coverSignedUrl]);
+
+  // If cover image is missing or fails (404), extract first frame from video & backfill to storage
+  useEffect(() => {
+    if (loadFailed && videoSignedUrl) {
+      let isMounted = true;
+      void VideoThumbnails.getThumbnailAsync(videoSignedUrl, {
+        time: 0,
+        quality: 0.8,
+      })
+        .then(async (result) => {
+          if (!isMounted) return;
+          setImageUri(result.uri);
+
+          if (thumbStoragePath) {
+            try {
+              const base64 = await LegacyFileSystem.readAsStringAsync(result.uri, {
+                encoding: LegacyFileSystem.EncodingType.Base64,
+              });
+              const binaryString = atob(base64);
+              const bytes = new Uint8Array(binaryString.length);
+              for (let i = 0; i < binaryString.length; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+              }
+              await supabase.storage
+                .from('clips')
+                .upload(thumbStoragePath, bytes.buffer, {
+                  contentType: 'image/jpeg',
+                  upsert: false,
+                });
+              console.log('[Days Grid] Backfilled missing thumbnail to storage:', thumbStoragePath);
+            } catch {
+              // Ignore backfill error if already present or permission error
+            }
+          }
+        })
+        .catch(() => {});
+
+      return () => {
+        isMounted = false;
+      };
+    }
+  }, [loadFailed, videoSignedUrl, thumbStoragePath]);
+
+  if (imageUri) {
+    return (
+      <Image
+        source={{ uri: imageUri }}
+        style={StyleSheet.absoluteFill}
+        contentFit="cover"
+        cachePolicy="memory-disk"
+        transition={200}
+        onError={() => setLoadFailed(true)}
+      />
+    );
+  }
+
+  return (
+    <View
+      style={[
+        StyleSheet.absoluteFill,
+        { backgroundColor: Colors.surface2 },
+      ]}
+    />
+  );
 }
 
 export default function GroupScreen() {
@@ -328,22 +413,11 @@ export default function GroupScreen() {
                           { width: TILE_WIDTH, height: TILE_HEIGHT },
                         ]}
                       >
-                        {day.coverSignedUrl ? (
-                          <Image
-                            source={{ uri: day.coverSignedUrl }}
-                            style={StyleSheet.absoluteFill}
-                            contentFit="cover"
-                            cachePolicy="memory-disk"
-                            transition={200}
-                          />
-                        ) : (
-                          <View
-                            style={[
-                              StyleSheet.absoluteFill,
-                              { backgroundColor: Colors.surface2 },
-                            ]}
-                          />
-                        )}
+                        <DayTileCover
+                          coverSignedUrl={day.coverSignedUrl}
+                          videoSignedUrl={day.videoSignedUrl}
+                          thumbStoragePath={day.coverStoragePath}
+                        />
 
                         {/* Date Badge: e.g. "Sun 1" */}
                         <View style={styles.tileDateBadge}>

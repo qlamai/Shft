@@ -13,8 +13,8 @@ This document provides credentials, test instructions, and verification steps fo
 | Field | Value |
 | :--- | :--- |
 | **Demo Email** | `demo@shft.app` |
-| **Verification Code (OTP)** | `123456` *(configured in Supabase Auth test accounts)* |
-| **Alternative Auth** | Magic Link or passwordless email OTP sent to `demo@shft.app` |
+| **Verification Code (OTP)** | `123456` |
+| **Authentication Flow** | **Zero-SMTP Direct Access**: Entering `demo@shft.app` and `123456` automatically authenticates against Supabase Auth without triggering SMTP emails or hitting rate limits. |
 
 ---
 
@@ -40,7 +40,7 @@ INSERT INTO auth.users (
   '00000000-0000-0000-0000-000000000001',
   '00000000-0000-0000-0000-000000000000',
   'demo@shft.app',
-  crypt('ReviewPass123!', gen_salt('bf')),
+  crypt('shft-demo-reviewer-2026', gen_salt('bf')),
   NOW(),
   '{"provider":"email","providers":["email"]}',
   '{"name":"Reviewer","username":"reviewer"}',
@@ -48,7 +48,7 @@ INSERT INTO auth.users (
   NOW(),
   'authenticated',
   'authenticated'
-) ON CONFLICT (id) DO NOTHING;
+) ON CONFLICT (id) DO UPDATE SET encrypted_password = crypt('shft-demo-reviewer-2026', gen_salt('bf'));
 
 -- 2. Ensure profile exists
 INSERT INTO public.profiles (id, username, display_name, created_at)

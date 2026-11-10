@@ -109,54 +109,48 @@ async function uploadFileNative(
 }
 
 /**
- * Safely upload small thumbnail (~90 KB).
- * Android's native file streamer can throw java.io.IOException on files inside the VideoThumbnails cache directory.
- * This helper first copies the thumbnail to documentDirectory for clean read permissions,
- * and if native streaming still fails, falls back to base64 binary buffer via Supabase Storage JS.
+ * Safely upload small thumbnail (~80 KB).
+ * Reads the small .jpg thumbnail directly as base64 and uploads it as an ArrayBuffer
+ * via Supabase Storage in a single clean call without createUploadTask or native streaming issues.
  */
 async function uploadThumbnailSafe(
   storagePath: string,
   localThumbUri: string,
 ): Promise<void> {
-  const tempFileName = `thumb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
-  const safeDest = `${LegacyFileSystem.documentDirectory ?? LegacyFileSystem.cacheDirectory}${tempFileName}`;
-  let tempCopied = false;
-
-  // Step 1: Copy to safe documentDirectory and upload natively
-  try {
-    await LegacyFileSystem.copyAsync({
-      from: localThumbUri,
-      to: safeDest,
-    });
-    tempCopied = true;
-    await uploadFileNative('clips', storagePath, safeDest, 'image/jpeg', 30000);
-    return;
-  } catch (nativeErr) {
-    console.warn('[Upload] Native safe thumb upload failed, falling back to base64 buffer:', nativeErr);
-  } finally {
-    if (tempCopied) {
-      void LegacyFileSystem.deleteAsync(safeDest, { idempotent: true }).catch(() => {});
-    }
-  }
-
-  // Step 2: Fallback to reading as base64 string and uploading via Supabase storage
   try {
     const base64 = await LegacyFileSystem.readAsStringAsync(localThumbUri, {
-      encoding: 'base64',
+      encoding: LegacyFileSystem.EncodingType.Base64,
     });
     const binaryString = atob(base64);
-    const bytes = new Uint8Array(binaryString.length);
-    for (let i = 0; i < binaryString.length; i++) {
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
       bytes[i] = binaryString.charCodeAt(i);
     }
-    const { error } = await supabase.storage.from('clips').upload(storagePath, bytes, {
-      contentType: 'image/jpeg',
-      upsert: true,
-    });
-    if (error) throw error;
-    console.log('[Upload 2/3] Thumb uploaded successfully via fallback buffer!');
-  } catch (fallbackErr) {
-    console.warn('[Upload] Fallback thumbnail upload failed (non-fatal):', fallbackErr);
+
+    const { error } = await supabase.storage
+      .from('clips')
+      .upload(storagePath, bytes.buffer, {
+        contentType: 'image/jpeg',
+        upsert: false,
+      });
+
+    if (error) {
+      const errorMsg = error.message?.toLowerCase() || '';
+      if (
+        errorMsg.includes('already exists') ||
+        errorMsg.includes('duplicate') ||
+        (error as { statusCode?: string }).statusCode === '409'
+      ) {
+        console.log('[Upload 2/3] Thumbnail already exists in storage, treated as success:', storagePath);
+        return;
+      }
+      throw error;
+    }
+
+    console.log('[Upload 2/3] Thumbnail uploaded:', storagePath);
+  } catch (err) {
+    console.warn('[Upload 2/3] Thumbnail upload error (non-fatal):', err);
   }
 }
 

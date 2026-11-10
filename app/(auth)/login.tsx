@@ -35,6 +35,15 @@ export default function LoginScreen() {
       return;
     }
 
+    // Demo Reviewer Account bypass: Skip SMTP delivery to avoid email errors & rate limits
+    if (trimmed === 'demo@shft.app') {
+      router.push({
+        pathname: '/(auth)/verify',
+        params: { email: trimmed },
+      });
+      return;
+    }
+
     setLoading(true);
     try {
       const { error } = await supabase.auth.signInWithOtp({
@@ -43,7 +52,16 @@ export default function LoginScreen() {
       });
 
       if (error) {
-        showToast(error.message);
+        const errorMsg = error.message.toLowerCase();
+        if (
+          errorMsg.includes('rate limit') ||
+          errorMsg.includes('error sending confirmation email') ||
+          errorMsg.includes('over_email_send_rate_limit')
+        ) {
+          showToast('Email service busy. Please wait a moment before trying again.');
+        } else {
+          showToast(error.message);
+        }
       } else {
         router.push({
           pathname: '/(auth)/verify',

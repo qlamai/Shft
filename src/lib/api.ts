@@ -201,6 +201,8 @@ export interface GroupDay {
   authorAvatar?: string | null;
   coverStoragePath?: string;
   coverSignedUrl?: string;
+  videoStoragePath?: string;
+  videoSignedUrl?: string;
 }
 
 export async function getGroupDays(
@@ -292,16 +294,19 @@ export async function getGroupDays(
     }
   });
 
-  // 6. Generate signed thumbnail URLs
+  // 6. Generate signed thumbnail & fallback video URLs
   const pathsToSign: string[] = [];
   const pickIdToThumbPath = new Map<string, string>();
+  const pickIdToVideoPath = new Map<string, string>();
 
   deduplicatedPicks.forEach((p) => {
     const firstClip = firstClipByPickId.get(p.id);
     if (firstClip?.storage_path) {
-      const thumbPath = firstClip.storage_path.replace(/\.mp4$/, '.jpg');
+      const thumbPath = firstClip.storage_path.replace(/\.mp4$/i, '.jpg');
       pathsToSign.push(thumbPath);
+      pathsToSign.push(firstClip.storage_path);
       pickIdToThumbPath.set(p.id, thumbPath);
+      pickIdToVideoPath.set(p.id, firstClip.storage_path);
     }
   });
 
@@ -328,7 +333,9 @@ export async function getGroupDays(
     const vlog = vlogByPickId.get(pick.id);
     const profile = profileByUserId.get(pick.user_id);
     const thumbPath = pickIdToThumbPath.get(pick.id);
+    const videoPath = pickIdToVideoPath.get(pick.id);
     const coverSignedUrl = thumbPath ? signedUrlMap.get(thumbPath) : undefined;
+    const videoSignedUrl = videoPath ? signedUrlMap.get(videoPath) : undefined;
     const isPosted = pick.status === 'posted' || Boolean(vlog);
 
     return {
@@ -343,6 +350,8 @@ export async function getGroupDays(
       authorAvatar: profile?.avatar_url,
       coverStoragePath: thumbPath,
       coverSignedUrl,
+      videoStoragePath: videoPath,
+      videoSignedUrl,
     };
   });
 }
