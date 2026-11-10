@@ -428,29 +428,89 @@ export type Database = {
           },
         ]
       }
+      video_jobs: {
+        Row: {
+          created_at: string
+          error: string | null
+          group_id: string | null
+          id: string
+          output_path: string | null
+          status: 'queued' | 'processing' | 'done' | 'failed'
+          type: 'stitch' | 'subtitles' | 'recap' | 'autoedit'
+          updated_at: string
+          vlog_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          error?: string | null
+          group_id?: string | null
+          id?: string
+          output_path?: string | null
+          status?: 'queued' | 'processing' | 'done' | 'failed'
+          type: 'stitch' | 'subtitles' | 'recap' | 'autoedit'
+          updated_at?: string
+          vlog_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          error?: string | null
+          group_id?: string | null
+          id?: string
+          output_path?: string | null
+          status?: 'queued' | 'processing' | 'done' | 'failed'
+          type?: 'stitch' | 'subtitles' | 'recap' | 'autoedit'
+          updated_at?: string
+          vlog_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "video_jobs_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "video_jobs_vlog_id_fkey"
+            columns: ["vlog_id"]
+            isOneToOne: false
+            referencedRelation: "vlogs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       vlogs: {
         Row: {
           caption: string | null
+          cover_path: string | null
+          duration_sec: number | null
           group_id: string
           id: string
           pick_id: string
           posted_at: string
+          stitched_path: string | null
           user_id: string
         }
         Insert: {
           caption?: string | null
+          cover_path?: string | null
+          duration_sec?: number | null
           group_id: string
           id?: string
           pick_id: string
           posted_at?: string
+          stitched_path?: string | null
           user_id: string
         }
         Update: {
           caption?: string | null
+          cover_path?: string | null
+          duration_sec?: number | null
           group_id?: string
           id?: string
           pick_id?: string
           posted_at?: string
+          stitched_path?: string | null
           user_id?: string
         }
         Relationships: [

@@ -161,6 +161,7 @@ function GroupRowItem({
     <ListRow
       left={
         <Avatar
+          uri={status?.coverSignedUrl ?? undefined}
           name={group.name}
           backgroundColor={group.color}
           size={36}
@@ -172,6 +173,58 @@ function GroupRowItem({
       right={hasUnwatched ? <UnwatchedDot /> : null}
       onPress={handlePress}
     />
+  );
+}
+
+// ─── Posted Vlog Hero Card for Today ──────────────────────────────────────────
+
+function GroupPostedHero({
+  group,
+  currentUserId,
+  onPressVlog,
+}: {
+  group: Group;
+  currentUserId: string;
+  onPressVlog: (vlogId: string) => void;
+}) {
+  const { data: today } = useGroupToday(group.id);
+  const { data: status } = useGroupLatestVlogStatus(group.id);
+  const { data: members } = useGroupMembers(group.id);
+
+  // Render when today's vlog is posted and not yet watched
+  if (!today || today.status !== 'posted' || !status?.vlogId || status.hasWatched) {
+    return null;
+  }
+
+  const isMe = today.picked_user === currentUserId;
+  const pickedMember = members?.find((m) => m.user_id === today.picked_user);
+  const pickedName = pickedMember?.profile?.name ?? status.authorName ?? (isMe ? 'You' : 'Member');
+
+  const mins = Math.floor(status.totalDurationSec / 60);
+  const secs = status.totalDurationSec % 60;
+  const durationText = `${mins}:${String(secs).padStart(2, '0')}`;
+  const momentsText = `${today.clip_count} ${today.clip_count === 1 ? 'moment' : 'moments'}`;
+
+  const title = isMe ? 'Your day is posted.' : `${pickedName}’s day is ready.`;
+  const footnote = `${momentsText} · ${durationText}`;
+
+  return (
+    <View style={styles.heroWrapper}>
+      <HeroCard
+        imageUri={status.coverSignedUrl}
+        overline={group.name}
+        title={title}
+        footnote={footnote}
+        onPress={() => onPressVlog(status.vlogId!)}
+      >
+        <View style={styles.liveChip}>
+          <LiveDot />
+          <AppText variant="caption" style={styles.liveChipText}>
+            TODAY
+          </AppText>
+        </View>
+      </HeroCard>
+    </View>
   );
 }
 
@@ -322,17 +375,28 @@ export default function TodayScreen() {
           </Pressable>
         </View>
 
-        {/* Live Pick Hero Cards */}
+        {/* Live Pick Hero Cards & Today Posted Hero Cards */}
         {groups && groups.length > 0 && myProfile && (
           <View style={styles.liveSection}>
             {groups.map((group) => (
-              <GroupLiveHero
-                key={group.id}
-                group={group}
-                currentUserId={myProfile.id}
-                onPressFilm={() => router.push({ pathname: '/record/[groupId]', params: { groupId: group.id } })}
-                onPressCard={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
-              />
+              <React.Fragment key={group.id}>
+                <GroupLiveHero
+                  group={group}
+                  currentUserId={myProfile.id}
+                  onPressFilm={() => router.push({ pathname: '/record/[groupId]', params: { groupId: group.id } })}
+                  onPressCard={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
+                />
+                <GroupPostedHero
+                  group={group}
+                  currentUserId={myProfile.id}
+                  onPressVlog={(vlogId) =>
+                    router.push({
+                      pathname: '/vlog/[id]',
+                      params: { id: vlogId },
+                    })
+                  }
+                />
+              </React.Fragment>
             ))}
           </View>
         )}

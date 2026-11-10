@@ -39,15 +39,19 @@ import { SegmentedProgress } from '@/components/SegmentedProgress';
 import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
+import { PreparingVideoModal } from '@/components/PreparingVideoModal';
 import { ReportSheet, ReportTarget } from '@/components/ReportSheet';
 import { ModerationActionSheet, ModerationTarget } from '@/components/ModerationActionSheet';
+import { TextButton } from '@/components/TextButton';
 import { Haptics } from '@/lib/haptics';
 import { track } from '@/lib/analytics';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
+import { getSignedMediaUrl } from '@/lib/api';
 
 import { useMyProfile } from '@/hooks/useProfile';
 import { useVlog, useVlogClips, useSignedClipUrls } from '@/hooks/useVlogs';
+import { useShareVlog } from '@/hooks/useShareVlog';
 import {
   useReactions,
   useReact,
@@ -107,11 +111,60 @@ export default function VlogScreen() {
   const isMe = vlog?.user_id === myProfile?.id;
   const isVloggerBlocked = vlog ? blockedIds.includes(vlog.user_id) : false;
 
+  // Share hook (vlogger only)
+  const {
+    isPreparing,
+    toastMessage: shareToast,
+    clearToast: clearShareToast,
+    handleShare,
+    cancelShare,
+  } = useShareVlog(vlog, clips);
+
   // Active clip index & playback state
   const [currentClipIndex, setCurrentClipIndex] = useState(0);
   const [currentProgress, setCurrentProgress] = useState(0);
   const [isEnded, setIsEnded] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Stitched video state & signed URLs
+  const [signedStitchedUrl, setSignedStitchedUrl] = useState<string | null>(null);
+  const [vlogCoverUrl, setVlogCoverUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!vlog?.stitched_path) {
+      setSignedStitchedUrl(null);
+      return;
+    }
+    let isMounted = true;
+    void getSignedMediaUrl(vlog.stitched_path)
+      .then((url) => {
+        if (isMounted) setSignedStitchedUrl(url);
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, [vlog?.stitched_path]);
+
+  useEffect(() => {
+    if (!vlog?.cover_path) {
+      setVlogCoverUrl(null);
+      return;
+    }
+    let isMounted = true;
+    void getSignedMediaUrl(vlog.cover_path)
+      .then((url) => {
+        if (isMounted) setVlogCoverUrl(url);
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, [vlog?.cover_path]);
+
+  const hasStitched = Boolean(vlog?.stitched_path && signedStitchedUrl);
 
   // Reaction capsule state
   const [showReactionCapsule, setShowReactionCapsule] = useState(false);
@@ -172,15 +225,34 @@ export default function VlogScreen() {
   const currentClipItem = clipList[currentClipIndex];
   const nextClipItem = clipList[currentClipIndex + 1];
 
-  // Temporary debug log requested to verify signedUrl
-  useEffect(() => {
-    if (signedClips && signedClips.length > 0) {
-      console.log('[VlogPlayer] clip 0 signedUrl:', signedClips[0]?.signedUrl);
+  // Calculate cumulative clip segments for stitched progress and seeks
+  const clipSegments = useMemo(() => {
+    const list = clips && clips.length > 0 ? clips : (clipList.map((sc) => sc.clip));
+    if (!list || list.length === 0) return [];
+    let cum = 0;
+    return list.map((c, idx) => {
+      const dur = (c.duration_sec && Number(c.duration_sec) > 0) ? Number(c.duration_sec) : 5;
+      const start = cum;
+      const end = start + dur;
+      cum = end;
+      return {
+        clipIndex: idx,
+        startTime: start,
+        duration: dur,
+        endTime: end,
+      };
+    });
+  }, [clips, clipList]);
+
+  const totalStitchedDuration = useMemo(() => {
+    if (vlog?.duration_sec && Number(vlog.duration_sec) > 0) {
+      return Number(vlog.duration_sec);
     }
-  }, [signedClips]);
+    return clipSegments.length > 0 ? clipSegments[clipSegments.length - 1].endTime : 0;
+  }, [vlog?.duration_sec, clipSegments]);
 
   // ─── Single Video Player (avoids overlapping hardware SurfaceViews on Android) ──
-  const initialUrl = clipList[0]?.signedUrl ?? '';
+  const initialUrl = hasStitched ? (signedStitchedUrl ?? '') : (clipList[0]?.signedUrl ?? '');
   const player = useVideoPlayer(initialUrl, (p) => {
     p.loop = false;
   });
@@ -214,6 +286,21 @@ export default function VlogScreen() {
 
   // ─── Navigation Between Clips ──────────────────────────────────────────────
   const goToNextClip = useCallback(() => {
+    if (hasStitched && clipSegments.length > 0) {
+      if (currentClipIndex < clipSegments.length - 1) {
+        const nextSeg = clipSegments[currentClipIndex + 1];
+        player.currentTime = nextSeg.startTime;
+        setCurrentClipIndex(currentClipIndex + 1);
+        setCurrentProgress(0);
+        startControlsTimer();
+      } else {
+        setIsEnded(true);
+        player.pause();
+        void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipSegments.length });
+      }
+      return;
+    }
+
     if (currentClipIndex < clipList.length - 1) {
       setCurrentClipIndex((prev) => prev + 1);
       setCurrentProgress(0);
@@ -223,9 +310,25 @@ export default function VlogScreen() {
       player.pause();
       void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipList.length });
     }
-  }, [currentClipIndex, clipList.length, player, startControlsTimer, actualVlogId]);
+  }, [hasStitched, clipSegments, currentClipIndex, clipList.length, player, startControlsTimer, actualVlogId]);
 
   const goToPrevClip = useCallback(() => {
+    if (hasStitched && clipSegments.length > 0) {
+      const curSeg = clipSegments[currentClipIndex];
+      if (curSeg && (player.currentTime - curSeg.startTime) > 1.5) {
+        player.currentTime = curSeg.startTime;
+        setCurrentProgress(0);
+        player.play();
+      } else if (currentClipIndex > 0) {
+        const prevSeg = clipSegments[currentClipIndex - 1];
+        player.currentTime = prevSeg.startTime;
+        setCurrentClipIndex(currentClipIndex - 1);
+        setCurrentProgress(0);
+        startControlsTimer();
+      }
+      return;
+    }
+
     if (player.currentTime > 1.5) {
       player.currentTime = 0;
       setCurrentProgress(0);
@@ -235,13 +338,19 @@ export default function VlogScreen() {
       setCurrentProgress(0);
       startControlsTimer();
     }
-  }, [currentClipIndex, player, startControlsTimer]);
+  }, [hasStitched, clipSegments, currentClipIndex, player, startControlsTimer]);
 
   const handleRestartVlog = useCallback(async () => {
     setCurrentClipIndex(0);
     setCurrentProgress(0);
     setIsEnded(false);
     startControlsTimer();
+
+    if (hasStitched && signedStitchedUrl) {
+      player.currentTime = 0;
+      player.play();
+      return;
+    }
 
     const firstUrl = clipList[0]?.signedUrl;
     if (firstUrl) {
@@ -253,13 +362,13 @@ export default function VlogScreen() {
         player.play();
       }
     }
-  }, [clipList, player, startControlsTimer]);
+  }, [hasStitched, signedStitchedUrl, clipList, player, startControlsTimer]);
 
   const cachedLocalUriMapRef = useRef<Map<string, string>>(new Map());
 
-  // Background pre-cache next clip to avoid buffering pauses
+  // Background pre-cache next clip to avoid buffering pauses (for fallback clip-by-clip)
   useEffect(() => {
-    if (!nextClipItem?.signedUrl || isEnded) return;
+    if (hasStitched || !nextClipItem?.signedUrl || isEnded) return;
     const nextUrl = nextClipItem.signedUrl;
     const clipId = nextClipItem.clip.id;
     const localTarget = `${LegacyFileSystem.cacheDirectory}clip_${clipId}.mp4`;
@@ -280,10 +389,21 @@ export default function VlogScreen() {
     return () => {
       isMounted = false;
     };
-  }, [nextClipItem, isEnded]);
+  }, [hasStitched, nextClipItem, isEnded]);
 
-  // Load / switch clips with replaceAsync asynchronously
+  // Load / switch media with replaceAsync asynchronously
   useEffect(() => {
+    if (hasStitched && signedStitchedUrl) {
+      if (loadedUrlRef.current === signedStitchedUrl) return;
+      loadedUrlRef.current = signedStitchedUrl;
+      void player.replaceAsync({ uri: signedStitchedUrl }).then(() => {
+        player.play();
+      }).catch((err) => {
+        console.warn('[VlogPlayer] Error loading stitched vlog:', err);
+      });
+      return;
+    }
+
     if (!currentClipUrl || isEnded) return;
     if (loadedUrlRef.current === currentClipUrl) return;
 
@@ -307,11 +427,11 @@ export default function VlogScreen() {
     return () => {
       isCancelled = true;
     };
-  }, [currentClipUrl, player, isEnded]);
+  }, [hasStitched, signedStitchedUrl, currentClipUrl, player, isEnded]);
 
   // Track progress & auto-advance (with buffering guard)
   useEffect(() => {
-    if (isEnded || clipList.length === 0) return;
+    if (isEnded) return;
 
     const interval = setInterval(() => {
       try {
@@ -322,13 +442,36 @@ export default function VlogScreen() {
 
         const cur = player.currentTime;
         const dur = player.duration;
-        if (dur > 0) {
-          const frac = Math.min(Math.max(cur / dur, 0), 1);
-          setCurrentProgress(frac);
 
-          // Auto-advance when clip finishes
-          if (cur >= dur - 0.15 && dur > 0.5) {
-            goToNextClip();
+        if (hasStitched && clipSegments.length > 0) {
+          let activeIdx = 0;
+          for (let i = 0; i < clipSegments.length; i++) {
+            if (cur >= clipSegments[i].startTime - 0.05) {
+              activeIdx = i;
+            }
+          }
+          const currentSeg = clipSegments[activeIdx];
+          if (currentSeg) {
+            const frac = Math.min(Math.max((cur - currentSeg.startTime) / currentSeg.duration, 0), 1);
+            setCurrentClipIndex(activeIdx);
+            setCurrentProgress(frac);
+          }
+
+          const targetEnd = dur > 0 ? dur : totalStitchedDuration;
+          if (cur >= targetEnd - 0.15 && targetEnd > 0.5) {
+            setIsEnded(true);
+            player.pause();
+            void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipSegments.length });
+          }
+        } else if (clipList.length > 0) {
+          if (dur > 0) {
+            const frac = Math.min(Math.max(cur / dur, 0), 1);
+            setCurrentProgress(frac);
+
+            // Auto-advance when clip finishes
+            if (cur >= dur - 0.15 && dur > 0.5) {
+              goToNextClip();
+            }
           }
         }
       } catch {
@@ -337,7 +480,7 @@ export default function VlogScreen() {
     }, 50);
 
     return () => clearInterval(interval);
-  }, [player, isEnded, clipList.length, currentClipIndex, goToNextClip]);
+  }, [player, isEnded, hasStitched, clipSegments, totalStitchedDuration, clipList.length, actualVlogId, goToNextClip]);
 
   // ─── Gesture Handlers (all with .runOnJS(true) to avoid Worklets warning) ───
   const handlePressAndHoldStart = useCallback(() => {
@@ -548,9 +691,9 @@ export default function VlogScreen() {
     <GestureHandlerRootView style={styles.root}>
       {/* ─── FULL-SCREEN VIDEO PLAYER & BUFFERING BACKDROP ────────────────── */}
       <View style={StyleSheet.absoluteFill}>
-        {currentClipItem?.thumbSignedUrl ? (
+        {vlogCoverUrl || currentClipItem?.thumbSignedUrl ? (
           <Image
-            source={{ uri: currentClipItem.thumbSignedUrl }}
+            source={{ uri: vlogCoverUrl || currentClipItem?.thumbSignedUrl }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             cachePolicy="memory-disk"
@@ -585,6 +728,11 @@ export default function VlogScreen() {
 
           <View style={styles.endCardBottom}>
             <PrimaryButton label="Watch Again" onPress={handleRestartVlog} />
+            {isMe && (
+              <View style={{ marginTop: Spacing.s, alignItems: 'center' }}>
+                <TextButton label="Share" onPress={handleShare} />
+              </View>
+            )}
           </View>
         </SafeAreaView>
       ) : (
@@ -595,7 +743,7 @@ export default function VlogScreen() {
             <Animated.View style={[styles.topSection, animatedControlsStyle]}>
               {/* Segmented Progress Bar */}
               <SegmentedProgress
-                total={clipList.length}
+                total={hasStitched && clipSegments.length > 0 ? clipSegments.length : clipList.length}
                 filled={currentClipIndex}
                 activeProgress={currentProgress}
                 style={styles.segmentedProgress}
@@ -617,21 +765,27 @@ export default function VlogScreen() {
                   </View>
                 </View>
 
-                {/* Right Header: "Seen by" (for author) + "…" (for viewer) + Close */}
+                {/* Right Header: "Seen by" + Share (for author) / "…" (for viewer) + Close */}
                 <View style={styles.headerRight}>
                   {isMe ? (
-                    <Pressable
-                      onPress={() => {
-                        void Haptics.selectionAsync().catch(() => {});
-                        viewersSheetRef.current?.present();
-                      }}
-                      style={styles.seenBadge}
-                    >
-                      <Feather name="eye" size={14} color={Colors.textSecondary} />
-                      <AppText variant="caption" color="secondary" style={styles.seenText}>
-                        {viewers.length}
-                      </AppText>
-                    </Pressable>
+                    <>
+                      <Pressable
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => {});
+                          viewersSheetRef.current?.present();
+                        }}
+                        style={styles.seenBadge}
+                      >
+                        <Feather name="eye" size={14} color={Colors.textSecondary} />
+                        <AppText variant="caption" color="secondary" style={styles.seenText}>
+                          {viewers.length}
+                        </AppText>
+                      </Pressable>
+
+                      <IconButton onPress={handleShare}>
+                        <Feather name="share" size={18} color={Colors.textPrimary} />
+                      </IconButton>
+                    </>
                   ) : (
                     <IconButton onPress={handleOpenVlogModeration}>
                       <Feather name="more-horizontal" size={20} color={Colors.textPrimary} />
@@ -890,11 +1044,16 @@ export default function VlogScreen() {
         onError={(err) => setToastMessage(err)}
       />
 
-      {toastMessage ? (
+      <PreparingVideoModal visible={isPreparing} onCancel={cancelShare} />
+
+      {toastMessage || shareToast ? (
         <Toast
-          message={toastMessage}
-          visible={!!toastMessage}
-          onHide={() => setToastMessage(null)}
+          message={(toastMessage || shareToast) ?? ''}
+          visible={!!(toastMessage || shareToast)}
+          onHide={() => {
+            setToastMessage(null);
+            clearShareToast();
+          }}
         />
       ) : null}
     </GestureHandlerRootView>

@@ -1,0 +1,259 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { supabase, VideoJob, VlogRecord, ClipRecord } from './supabase';
+import { config } from './config';
+import {
+  hasAudioStream,
+  getVideoDuration,
+  extractCover,
+  normalizeClip,
+  concatClips,
+  createShareVideo,
+} from './ffmpeg';
+
+/**
+ * Atomically claims one queued stitch job from video_jobs.
+ * Uses optimistic concurrency (update ... where id = id and status = 'queued')
+ * so multiple workers will never claim or process the same job.
+ */
+export async function claimNextJob(): Promise<VideoJob | null> {
+  // 1. Fetch the oldest queued stitch job
+  const { data: candidate, error: fetchErr } = await supabase
+    .from('video_jobs')
+    .select('*')
+    .eq('type', 'stitch')
+    .eq('status', 'queued')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  if (fetchErr) {
+    console.error('[Worker] Error checking for queued jobs:', fetchErr.message);
+    return null;
+  }
+
+  if (!candidate) {
+    return null;
+  }
+
+  // 2. Atomically claim it
+  const { data: claimed, error: claimErr } = await supabase
+    .from('video_jobs')
+    .update({
+      status: 'processing',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', candidate.id)
+    .eq('status', 'queued')
+    .select()
+    .maybeSingle();
+
+  if (claimErr) {
+    console.error(`[Worker] Error claiming job ${candidate.id}:`, claimErr.message);
+    return null;
+  }
+
+  if (!claimed) {
+    // Another worker claimed this job in the meantime
+    return null;
+  }
+
+  return claimed as VideoJob;
+}
+
+/**
+ * Processes a single stitch job from start to finish
+ */
+export async function processJob(job: VideoJob): Promise<void> {
+  const startTime = Date.now();
+  console.log(`[Worker] Starting stitch job ${job.id} for vlog ${job.vlog_id}...`);
+
+  const tempDir = path.join(os.tmpdir(), `shft-stitch-${job.id}`);
+  await fs.promises.mkdir(tempDir, { recursive: true });
+
+  try {
+    // 1. Fetch vlog details
+    const { data: vlog, error: vlogErr } = await supabase
+      .from('vlogs')
+      .select('*')
+      .eq('id', job.vlog_id)
+      .single();
+
+    if (vlogErr || !vlog) {
+      throw new Error(`Vlog ${job.vlog_id} not found: ${vlogErr?.message}`);
+    }
+
+    const vlogRecord = vlog as VlogRecord;
+    const groupId = vlogRecord.group_id;
+    const pickId = vlogRecord.pick_id;
+
+    // 2. Fetch clips ordered by position
+    const { data: clips, error: clipsErr } = await supabase
+      .from('clips')
+      .select('*')
+      .eq('pick_id', pickId)
+      .order('position', { ascending: true });
+
+    if (clipsErr || !clips || clips.length === 0) {
+      throw new Error(`No clips found for pick ${pickId}: ${clipsErr?.message}`);
+    }
+
+    const clipRecords = clips as ClipRecord[];
+    console.log(`[Worker] Found ${clipRecords.length} clips to stitch for vlog ${vlogRecord.id}.`);
+
+    // 3. Download clips to temp directory
+    const downloadedClips: string[] = [];
+    for (let i = 0; i < clipRecords.length; i++) {
+      const clip = clipRecords[i];
+      const localPath = path.join(tempDir, `input_${i}.mp4`);
+      console.log(`[Worker] Downloading clip ${i + 1}/${clipRecords.length} (${clip.storage_path})...`);
+
+      const { data: blob, error: dlErr } = await supabase.storage
+        .from('clips')
+        .download(clip.storage_path);
+
+      if (dlErr || !blob) {
+        throw new Error(`Failed to download clip ${clip.storage_path}: ${dlErr?.message}`);
+      }
+
+      const buffer = Buffer.from(await blob.arrayBuffer());
+      await fs.promises.writeFile(localPath, buffer);
+      downloadedClips.push(localPath);
+    }
+
+    // 4. Extract cover.jpg from best-lit frame of the first clip
+    const coverPath = path.join(tempDir, 'cover.jpg');
+    console.log('[Worker] Extracting best-lit cover frame from first clip...');
+    await extractCover(downloadedClips[0], coverPath);
+
+    // 5. Normalize all clips (scale, pad 720x1280, 30fps, add silent audio if missing)
+    const normalizedClips: string[] = [];
+    for (let i = 0; i < downloadedClips.length; i++) {
+      const inPath = downloadedClips[i];
+      const normPath = path.join(tempDir, `norm_${i}.mp4`);
+      const hasAudio = await hasAudioStream(inPath);
+      console.log(`[Worker] Normalizing clip ${i + 1}/${downloadedClips.length} (hasAudio: ${hasAudio})...`);
+      await normalizeClip(inPath, normPath, hasAudio);
+      normalizedClips.push(normPath);
+    }
+
+    // 6. Concatenate clips into vlog.mp4
+    const vlogOutPath = path.join(tempDir, 'vlog.mp4');
+    console.log('[Worker] Stitching vlog.mp4...');
+    await concatClips(normalizedClips, vlogOutPath, tempDir);
+
+    // 7. Calculate total duration
+    const durationSec = await getVideoDuration(vlogOutPath);
+    console.log(`[Worker] Total vlog duration: ${durationSec} seconds.`);
+
+    // 8. Generate share.mp4 version (video + watermark + 1.5s end card)
+    const shareOutPath = path.join(tempDir, 'share.mp4');
+    const watermarkFile = path.join(config.assetsDir, 'watermark.png');
+    const endcardFile = path.join(config.assetsDir, 'endcard.png');
+
+    if (!fs.existsSync(watermarkFile) || !fs.existsSync(endcardFile)) {
+      throw new Error(`Missing asset files: watermark.png or endcard.png in ${config.assetsDir}`);
+    }
+
+    console.log('[Worker] Generating share.mp4 with watermark and end card...');
+    await createShareVideo(vlogOutPath, watermarkFile, endcardFile, shareOutPath, tempDir);
+
+    // 9. Upload artifacts to Supabase Storage:
+    // Destination paths in clips bucket:
+    // clips/{groupId}/{pickId}/vlog.mp4
+    // clips/{groupId}/{pickId}/share.mp4
+    // clips/{groupId}/{pickId}/cover.jpg
+    const remoteVlogPath = `${groupId}/${pickId}/vlog.mp4`;
+    const remoteSharePath = `${groupId}/${pickId}/share.mp4`;
+    const remoteCoverPath = `${groupId}/${pickId}/cover.jpg`;
+
+    console.log(`[Worker] Uploading artifacts to bucket 'clips': ${remoteVlogPath}...`);
+    const vlogBuffer = await fs.promises.readFile(vlogOutPath);
+    const { error: upVlogErr } = await supabase.storage
+      .from('clips')
+      .upload(remoteVlogPath, vlogBuffer, {
+        contentType: 'video/mp4',
+        upsert: true,
+      });
+    if (upVlogErr) throw new Error(`Failed to upload vlog.mp4: ${upVlogErr.message}`);
+
+    console.log(`[Worker] Uploading ${remoteSharePath}...`);
+    const shareBuffer = await fs.promises.readFile(shareOutPath);
+    const { error: upShareErr } = await supabase.storage
+      .from('clips')
+      .upload(remoteSharePath, shareBuffer, {
+        contentType: 'video/mp4',
+        upsert: true,
+      });
+    if (upShareErr) throw new Error(`Failed to upload share.mp4: ${upShareErr.message}`);
+
+    console.log(`[Worker] Uploading ${remoteCoverPath}...`);
+    const coverBuffer = await fs.promises.readFile(coverPath);
+    const { error: upCoverErr } = await supabase.storage
+      .from('clips')
+      .upload(remoteCoverPath, coverBuffer, {
+        contentType: 'image/jpeg',
+        upsert: true,
+      });
+    if (upCoverErr) throw new Error(`Failed to upload cover.jpg: ${upCoverErr.message}`);
+
+    // 10. Update vlogs table (stitched_path, cover_path, duration_sec)
+    console.log('[Worker] Updating vlogs table...');
+    const { error: updateVlogErr } = await supabase
+      .from('vlogs')
+      .update({
+        stitched_path: remoteVlogPath,
+        cover_path: remoteCoverPath,
+        duration_sec: durationSec,
+      })
+      .eq('id', vlogRecord.id);
+
+    if (updateVlogErr) {
+      throw new Error(`Failed to update vlog row: ${updateVlogErr.message}`);
+    }
+
+    // 11. Mark video_jobs status as 'done'
+    const { error: doneErr } = await supabase
+      .from('video_jobs')
+      .update({
+        status: 'done',
+        output_path: remoteVlogPath,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', job.id);
+
+    if (doneErr) {
+      console.warn(`[Worker] Warning: Failed to mark job as done: ${doneErr.message}`);
+    }
+
+    const elapsed = Math.round((Date.now() - startTime) / 1000);
+    console.log(`[Worker] Successfully completed job ${job.id} in ${elapsed}s.`);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.error(`[Worker] Job ${job.id} failed:`, errorMsg);
+
+    // Mark job as failed with error description
+    try {
+      await supabase
+        .from('video_jobs')
+        .update({
+          status: 'failed',
+          error: errorMsg,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', job.id);
+    } catch (dbErr) {
+      console.error('[Worker] Failed to write error status to DB:', dbErr);
+    }
+  } finally {
+    // Clean up temporary files
+    try {
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
+      console.log(`[Worker] Cleaned up temporary directory: ${tempDir}`);
+    } catch (cleanErr) {
+      console.warn(`[Worker] Could not remove temp dir ${tempDir}:`, cleanErr);
+    }
+  }
+}
+

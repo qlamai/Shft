@@ -20,6 +20,7 @@ export type GroupMember = Tables<'group_members'>;
 export type DailyPick = Tables<'daily_picks'>;
 export type Clip = Tables<'clips'>;
 export type Vlog = Tables<'vlogs'>;
+export type VideoJob = Tables<'video_jobs'>;
 export type Reaction = Tables<'reactions'>;
 export type Comment = Tables<'comments'>;
 export type VlogView = Tables<'vlog_views'>;
@@ -228,7 +229,7 @@ export async function getGroupDays(
   const rawPickIds = rawPicks.map((p) => p.id);
   const { data: vlogs } = await supabase
     .from('vlogs')
-    .select('id, pick_id, group_id, user_id, caption, posted_at')
+    .select('*')
     .in('pick_id', rawPickIds);
 
   const vlogByPickId = new Map<string, Vlog>();
@@ -300,12 +301,16 @@ export async function getGroupDays(
   const pickIdToVideoPath = new Map<string, string>();
 
   deduplicatedPicks.forEach((p) => {
+    const vlog = vlogByPickId.get(p.id);
     const firstClip = firstClipByPickId.get(p.id);
-    if (firstClip?.storage_path) {
-      const thumbPath = firstClip.storage_path.replace(/\.mp4$/i, '.jpg');
+    // Priority: vlog.cover_path (Step 11) -> firstClip jpg fallback
+    const thumbPath = vlog?.cover_path || (firstClip?.storage_path ? firstClip.storage_path.replace(/\.mp4$/i, '.jpg') : undefined);
+    if (thumbPath) {
       pathsToSign.push(thumbPath);
-      pathsToSign.push(firstClip.storage_path);
       pickIdToThumbPath.set(p.id, thumbPath);
+    }
+    if (firstClip?.storage_path) {
+      pathsToSign.push(firstClip.storage_path);
       pickIdToVideoPath.set(p.id, firstClip.storage_path);
     }
   });
@@ -363,6 +368,7 @@ export interface GroupLatestVlogStatus {
   totalDurationSec: number;
   hasWatched: boolean;
   postedAt: string | null;
+  coverSignedUrl?: string | null;
 }
 
 export async function getGroupLatestVlogStatus(
@@ -374,7 +380,7 @@ export async function getGroupLatestVlogStatus(
   // 1. Fetch the latest vlog posted for this group
   const { data: vlogs, error: vlogError } = await supabase
     .from('vlogs')
-    .select('id, pick_id, group_id, user_id, caption, posted_at')
+    .select('*')
     .eq('group_id', groupId)
     .order('posted_at', { ascending: false })
     .limit(1);
@@ -422,6 +428,7 @@ export async function getGroupLatestVlogStatus(
       totalDurationSec,
       hasWatched: false,
       postedAt: pick.deadline,
+      coverSignedUrl: null,
     };
   }
 
@@ -440,9 +447,11 @@ export async function getGroupLatestVlogStatus(
     }
   }
 
-  // 3. Fetch clips duration via pick_id
+  // 3. Duration: prefer v.duration_sec if available, else sum clips
   let totalDurationSec = 0;
-  if (v.pick_id) {
+  if (v.duration_sec != null) {
+    totalDurationSec = Math.round(Number(v.duration_sec));
+  } else if (v.pick_id) {
     const { data: clips } = await supabase
       .from('clips')
       .select('duration_sec')
@@ -455,7 +464,35 @@ export async function getGroupLatestVlogStatus(
     }
   }
 
-  // 4. Check if current user has watched this vlog
+  // 4. Cover Signed URL: prefer cover_path, fallback to first clip thumbnail
+  let coverSignedUrl: string | null = null;
+  if (v.cover_path) {
+    try {
+      const { data: signedCover } = await supabase.storage
+        .from('clips')
+        .createSignedUrl(v.cover_path, 3600);
+      coverSignedUrl = signedCover?.signedUrl ?? null;
+    } catch {}
+  }
+  if (!coverSignedUrl && v.pick_id) {
+    const { data: firstClip } = await supabase
+      .from('clips')
+      .select('storage_path')
+      .eq('pick_id', v.pick_id)
+      .order('position', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (firstClip?.storage_path) {
+      try {
+        const { data: signedCover } = await supabase.storage
+          .from('clips')
+          .createSignedUrl(firstClip.storage_path.replace(/\.mp4$/i, '.jpg'), 3600);
+        coverSignedUrl = signedCover?.signedUrl ?? null;
+      } catch {}
+    }
+  }
+
+  // 5. Check if current user has watched this vlog
   const { data: views } = await supabase
     .from('vlog_views')
     .select('user_id')
@@ -472,6 +509,7 @@ export async function getGroupLatestVlogStatus(
     totalDurationSec,
     hasWatched,
     postedAt: v.posted_at,
+    coverSignedUrl,
   };
 }
 
@@ -579,49 +617,80 @@ export async function getVlog(vlogId: string): Promise<VlogDetail> {
         user_id: pick.user_id,
         caption: null,
         posted_at: pick.deadline || new Date().toISOString(),
+        cover_path: null,
+        duration_sec: null,
+        stitched_path: null,
       };
     } else {
       raise('Vlog not found.');
     }
   }
 
+  // vlogRow is guaranteed non-null here
+  const nonNullVlog = vlogRow as Vlog;
+
   // 4. Fetch related data with individual queries (avoids PostgREST relationship naming ambiguity)
   let profile: Profile | null = null;
-  if (vlogRow.user_id) {
+  if (nonNullVlog.user_id) {
     const { data: prof } = await supabase
       .from('profiles')
       .select('*')
-      .eq('id', vlogRow.user_id)
+      .eq('id', nonNullVlog.user_id)
       .maybeSingle();
     profile = prof as Profile | null;
   }
 
   let group: Group | null = null;
-  if (vlogRow.group_id) {
+  if (nonNullVlog.group_id) {
     const { data: grp } = await supabase
       .from('groups')
       .select('*')
-      .eq('id', vlogRow.group_id)
+      .eq('id', nonNullVlog.group_id)
       .maybeSingle();
     group = grp as Group | null;
   }
 
   let pick: DailyPick | null = null;
-  if (vlogRow.pick_id) {
+  if (nonNullVlog.pick_id) {
     const { data: pk } = await supabase
       .from('daily_picks')
       .select('*')
-      .eq('id', vlogRow.pick_id)
+      .eq('id', nonNullVlog.pick_id)
       .maybeSingle();
     pick = pk as DailyPick | null;
   }
 
   return {
-    ...vlogRow,
+    ...nonNullVlog,
     profiles: profile,
     groups: group,
     daily_picks: pick,
   };
+}
+
+export async function getVideoJobForVlog(vlogId: string): Promise<VideoJob | null> {
+  if (!vlogId) return null;
+  const { data, error } = await supabase
+    .from('video_jobs')
+    .select('*')
+    .eq('vlog_id', vlogId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) return null;
+  return data;
+}
+
+export async function getSignedMediaUrl(path: string, expiresIn = 3600): Promise<string | null> {
+  if (!path) return null;
+  try {
+    const { data, error } = await supabase.storage.from('clips').createSignedUrl(path, expiresIn);
+    if (error || !data?.signedUrl) return null;
+    return data.signedUrl;
+  } catch {
+    return null;
+  }
 }
 
 export async function getVlogClips(pickIdOrVlogId: string): Promise<Clip[]> {

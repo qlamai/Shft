@@ -13,9 +13,11 @@ import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
+import { PreparingVideoModal } from '@/components/PreparingVideoModal';
 import { Haptics } from '@/lib/haptics';
 import { useVlog, useVlogClips } from '@/hooks/useVlogs';
 import { useGroup } from '@/hooks/useGroups';
+import { useShareVlog } from '@/hooks/useShareVlog';
 import { Colors, Spacing } from '@/theme';
 
 // ─── 500 ms Line Drawing Checkmark in Circle ──────────────────────────────────
@@ -78,11 +80,19 @@ function AnimatedCheckmark() {
 export default function PostedScreen() {
   const router = useRouter();
   const { vlogId } = useLocalSearchParams<{ vlogId: string }>();
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [localToast, setLocalToast] = useState<string | null>(null);
 
   const { data: vlog } = useVlog(vlogId ?? '');
   const { data: group } = useGroup(vlog?.group_id ?? '');
   const { data: clips } = useVlogClips(vlog?.pick_id ?? '');
+
+  const {
+    isPreparing,
+    toastMessage: shareToast,
+    clearToast: clearShareToast,
+    handleShare,
+    cancelShare,
+  } = useShareVlog(vlog, clips);
 
   // Calculate moments and duration
   const momentsCount = clips?.length ?? 0;
@@ -95,6 +105,7 @@ export default function PostedScreen() {
   const momentsText = `${momentsCount} ${momentsCount === 1 ? 'moment' : 'moments'}`;
 
   const groupName = group?.name ?? 'Your group';
+  const displayedToast = localToast || shareToast;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -122,18 +133,23 @@ export default function PostedScreen() {
         <View style={styles.shareButtonWrapper}>
           <TextButton
             label="Share"
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => {});
-              setToastMessage('Sharing coming soon.');
-            }}
+            onPress={handleShare}
           />
         </View>
       </View>
 
+      <PreparingVideoModal
+        visible={isPreparing}
+        onCancel={cancelShare}
+      />
+
       <Toast
-        message={toastMessage ?? ''}
-        visible={!!toastMessage}
-        onHide={() => setToastMessage(null)}
+        message={displayedToast ?? ''}
+        visible={!!displayedToast}
+        onHide={() => {
+          setLocalToast(null);
+          clearShareToast();
+        }}
       />
     </SafeAreaView>
   );

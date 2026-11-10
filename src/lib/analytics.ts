@@ -22,7 +22,8 @@ export type AnalyticsEvent =
   | 'reaction_added'
   | 'comment_added'
   | 'reminder_opened'
-  | 'account_deleted';
+  | 'account_deleted'
+  | 'vlog_shared';
 
 export interface EventPropertiesMap {
   signed_up: { method?: string };
@@ -40,6 +41,7 @@ export interface EventPropertiesMap {
   comment_added: { vlogId?: string };
   reminder_opened: { type?: string };
   account_deleted: Record<string, never>;
+  vlog_shared: { vlogId?: string; groupId?: string };
 }
 
 const DISTINCT_ID_KEY = 'shft-analytics-distinct-id';

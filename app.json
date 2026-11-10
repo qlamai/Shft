@@ -73,7 +73,8 @@
           "organization": "shft",
           "project": "shft-app"
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "notification": {
       "color": "#FF9F0A"
