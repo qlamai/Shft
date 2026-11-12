@@ -34,8 +34,11 @@ const DEMO_PASSWORD = 'shft-demo-reviewer-2026';
 
 export default function VerifyScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ email?: string }>();
+  const params = useLocalSearchParams<{ email?: string; phone?: string }>();
   const email = params.email ?? '';
+  const phone = params.phone ?? '';
+  const isPhoneMode = !!phone;
+  const destinationLabel = isPhoneMode ? phone : email;
 
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -155,11 +158,19 @@ export default function VerifyScreen() {
     }
 
     try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        email,
-        token: tokenToVerify,
-        type: 'email',
-      });
+      const verifyResponse = isPhoneMode
+        ? await supabase.auth.verifyOtp({
+            phone,
+            token: tokenToVerify,
+            type: 'sms',
+          })
+        : await supabase.auth.verifyOtp({
+            email,
+            token: tokenToVerify,
+            type: 'email',
+          });
+
+      const { data, error } = verifyResponse;
 
       if (error || !data.session) {
         triggerShake();
@@ -170,7 +181,7 @@ export default function VerifyScreen() {
       }
 
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      void track('signed_up', { method: 'otp' });
+      void track('signed_up', { method: isPhoneMode ? 'sms' : 'otp' });
 
       // Check if profile exists for this user
       try {
@@ -214,10 +225,15 @@ export default function VerifyScreen() {
     }
 
     try {
-      const { error } = await supabase.auth.signInWithOtp({
-        email,
-        options: { shouldCreateUser: true },
-      });
+      const { error } = isPhoneMode
+        ? await supabase.auth.signInWithOtp({
+            phone,
+            options: { shouldCreateUser: true },
+          })
+        : await supabase.auth.signInWithOtp({
+            email,
+            options: { shouldCreateUser: true },
+          });
       if (error) {
         const errorMsg = error.message.toLowerCase();
         if (
@@ -264,7 +280,7 @@ export default function VerifyScreen() {
                   Enter code
                 </AppText>
                 <AppText variant="body" color="secondary" style={styles.subtitle}>
-                  Sent to {email}
+                  Sent to {destinationLabel}
                 </AppText>
               </View>
 

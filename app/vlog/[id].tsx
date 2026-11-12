@@ -49,11 +49,13 @@ import { Haptics } from '@/lib/haptics';
 import { track } from '@/lib/analytics';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
-import { getSignedMediaUrl } from '@/lib/api';
+import { getSignedMediaUrl, type ReplyWithProfile } from '@/lib/api';
 import { getOrCreateAmbientTrackUri } from '@/lib/ambientAudio';
+import { ReplyCaptureModal, ReplyViewerModal } from '@/components/ReplyCaptureModal';
 import type { ClipOverlays } from '@/types/creative';
 
 import { useMyProfile } from '@/hooks/useProfile';
+import { useGroupMembers } from '@/hooks/useGroups';
 import { useVlog, useVlogClips, useSignedClipUrls } from '@/hooks/useVlogs';
 import { useShareVlog } from '@/hooks/useShareVlog';
 import {
@@ -67,6 +69,9 @@ import {
   useMarkViewed,
   useGetBlocked,
   useBlockUser,
+  useReplies,
+  useUploadReply,
+  useDeleteReply,
 } from '@/hooks/useSocial';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -106,6 +111,15 @@ export default function VlogScreen() {
 
   const { data: viewers = [] } = useViewers(actualVlogId);
   const markViewedMutation = useMarkViewed();
+
+  const { data: groupMembers = [] } = useGroupMembers(vlog?.group_id ?? '');
+  const { data: rawReplies = [] } = useReplies(actualVlogId);
+  const uploadReplyMutation = useUploadReply();
+  const deleteReplyMutation = useDeleteReply();
+
+  const replies = useMemo(() => {
+    return rawReplies.filter((r) => !blockedIds.includes(r.user_id));
+  }, [rawReplies, blockedIds]);
 
   // Filter blocked users out of comments
   const comments = useMemo(() => {
@@ -178,10 +192,14 @@ export default function VlogScreen() {
   const commentsSheetRef = useRef<BottomSheetModal>(null);
   const viewersSheetRef = useRef<BottomSheetModal>(null);
   const deleteCommentSheetRef = useRef<BottomSheetModal>(null);
+  const deleteReplySheetRef = useRef<BottomSheetModal>(null);
   const moderationSheetRef = useRef<BottomSheetModal>(null);
   const reportSheetRef = useRef<BottomSheetModal>(null);
 
   const [selectedCommentIdToDelete, setSelectedCommentIdToDelete] = useState<string | null>(null);
+  const [selectedReplyToDelete, setSelectedReplyToDelete] = useState<ReplyWithProfile | null>(null);
+  const [replyCaptureMode, setReplyCaptureMode] = useState<'video' | 'selfie' | null>(null);
+  const [viewingReply, setViewingReply] = useState<ReplyWithProfile | null>(null);
   const [moderationTarget, setModerationTarget] = useState<ModerationTarget | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
 
@@ -799,6 +817,145 @@ export default function VlogScreen() {
     }
   };
 
+  // ─── @mention Autocomplete & Replies Logic ─────────────────────────────────
+  const mentionQuery = useMemo(() => {
+    const match = newCommentText.match(/(?:^|\s)@([a-z0-9_.]*)$/i);
+    return match ? match[1].toLowerCase() : null;
+  }, [newCommentText]);
+
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null) return [];
+    return groupMembers.filter((m) => {
+      if (m.user_id === myProfile?.id || blockedIds.includes(m.user_id)) {
+        return false;
+      }
+      const uname = (m.profile?.username ?? '').toLowerCase();
+      const name = (m.profile?.name ?? '').toLowerCase();
+      if (!uname) return false;
+      return uname.includes(mentionQuery) || name.includes(mentionQuery);
+    });
+  }, [mentionQuery, groupMembers, myProfile?.id, blockedIds]);
+
+  const handleInsertMention = (username: string) => {
+    void Haptics.selectionAsync().catch(() => {});
+    const replaced = newCommentText.replace(
+      /(^|\s)@([a-z0-9_.]*)$/i,
+      `$1@${username} `,
+    );
+    setNewCommentText(replaced);
+  };
+
+  const openReplyCapture = (mode: 'video' | 'selfie') => {
+    void Haptics.selectionAsync().catch(() => {});
+    setShowReactionCapsule(false);
+    try {
+      player.pause();
+    } catch {
+      // ignore
+    }
+    setReplyCaptureMode(mode);
+  };
+
+  const closeReplyCapture = () => {
+    setReplyCaptureMode(null);
+    if (!isEnded) {
+      try {
+        player.play();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleSubmitReply = async (localUri: string, mode: 'video' | 'selfie') => {
+    if (!vlog?.group_id || !actualVlogId) return;
+    try {
+      await uploadReplyMutation.mutateAsync({
+        groupId: vlog.group_id,
+        vlogId: actualVlogId,
+        kind: mode,
+        localUri,
+      });
+      setToastMessage(mode === 'video' ? 'Video reply sent.' : 'Selfie sent.');
+    } catch (err: unknown) {
+      setToastMessage(
+        err instanceof Error ? err.message : 'Could not upload reply.',
+      );
+      throw err;
+    }
+  };
+
+  const handleConfirmDeleteReply = async (target?: ReplyWithProfile | null) => {
+    const reply = target ?? selectedReplyToDelete;
+    if (!reply) return;
+    try {
+      await deleteReplyMutation.mutateAsync({
+        replyId: reply.id,
+        storagePath: reply.storage_path,
+        vlogId: actualVlogId,
+      });
+      deleteReplySheetRef.current?.dismiss();
+      setSelectedReplyToDelete(null);
+      if (viewingReply?.id === reply.id) setViewingReply(null);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch {
+      setToastMessage("Couldn't delete reply.");
+    }
+  };
+
+  const renderReplyBubbles = () => {
+    if (replies.length === 0) return null;
+    return (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.repliesBubbleStrip}
+      >
+        {replies.map((r) => {
+          const isMine = r.user_id === myProfile?.id;
+          const thumbUri =
+            r.kind === 'selfie' && r.signedUrl
+              ? r.signedUrl
+              : r.profile?.avatar_url ?? undefined;
+          return (
+            <Pressable
+              key={r.id}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                try {
+                  player.pause();
+                } catch {
+                  // ignore
+                }
+                setViewingReply(r);
+              }}
+              onLongPress={() => {
+                if (!isMine) return;
+                void Haptics.selectionAsync().catch(() => {});
+                setSelectedReplyToDelete(r);
+                deleteReplySheetRef.current?.present();
+              }}
+              style={styles.replyBubble}
+            >
+              <Avatar
+                uri={thumbUri}
+                name={r.profile?.name ?? 'Member'}
+                size={46}
+              />
+              <View style={styles.replyBubbleBadge}>
+                <Feather
+                  name={r.kind === 'video' ? 'play' : 'camera'}
+                  size={10}
+                  color={Colors.textPrimary}
+                />
+              </View>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    );
+  };
+
   // ─── Moderation Actions ─────────────────────────────────────────────────────
   const handleOpenVlogModeration = () => {
     void Haptics.selectionAsync().catch(() => {});
@@ -916,6 +1073,14 @@ export default function VlogScreen() {
             <AppText variant="largeTitle" style={styles.endCardTitle}>
               {`That was ${authorName}'s day.`}
             </AppText>
+            {replies.length > 0 && (
+              <View style={styles.endCardRepliesWrap}>
+                <AppText variant="caption" color="secondary" style={styles.endCardRepliesLabel}>
+                  REPLIES
+                </AppText>
+                {renderReplyBubbles()}
+              </View>
+            )}
           </View>
 
           <View style={styles.endCardBottom}>
@@ -1024,6 +1189,17 @@ export default function VlogScreen() {
                 </BlurView>
               </Pressable>
 
+              {/* Reply with 5-sec front-camera video */}
+              <Pressable
+                onPress={() => openReplyCapture('video')}
+                accessibilityLabel="Reply with video"
+                style={styles.videoReplyButton}
+              >
+                <BlurView intensity={70} tint="dark" style={styles.videoReplyBlur}>
+                  <Feather name="video" size={18} color={Colors.textPrimary} />
+                </BlurView>
+              </Pressable>
+
               {/* Heart Line Icon with Long-press Capsule */}
               <View style={styles.reactionAnchor}>
                 <Pressable
@@ -1057,6 +1233,7 @@ export default function VlogScreen() {
                           <Pressable
                             key={item.key}
                             onPress={() => handleSelectReaction(item.key)}
+                            onLongPress={() => openReplyCapture('selfie')}
                             style={styles.capsuleIconPressable}
                           >
                             {item.family === 'Feather' ? (
@@ -1075,6 +1252,13 @@ export default function VlogScreen() {
                           </Pressable>
                         );
                       })}
+                      <Pressable
+                        onPress={() => openReplyCapture('selfie')}
+                        accessibilityLabel="React with a selfie"
+                        style={styles.capsuleIconPressable}
+                      >
+                        <Feather name="camera" size={20} color={Colors.textPrimary} />
+                      </Pressable>
                     </BlurView>
                   </View>
                 ) : null}
@@ -1092,6 +1276,10 @@ export default function VlogScreen() {
             {`${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}`}
           </AppText>
         </View>
+
+        {replies.length > 0 && (
+          <View style={styles.sheetRepliesRow}>{renderReplyBubbles()}</View>
+        )}
 
         <BottomSheetScrollView style={styles.commentsList}>
           {comments.length === 0 ? (
@@ -1149,6 +1337,28 @@ export default function VlogScreen() {
             })
           )}
         </BottomSheetScrollView>
+
+        {/* @mention autocomplete strip */}
+        {mentionCandidates.length > 0 && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={styles.mentionStrip}
+          >
+            {mentionCandidates.map((m) => (
+              <Pressable
+                key={m.user_id}
+                onPress={() => handleInsertMention(m.profile?.username ?? '')}
+                style={styles.mentionChip}
+              >
+                <AppText variant="footnote" style={styles.mentionChipText}>
+                  @{m.profile?.username}
+                </AppText>
+              </Pressable>
+            ))}
+          </ScrollView>
+        )}
 
         {/* Comment Input */}
         <View style={styles.commentInputRow}>
@@ -1226,6 +1436,50 @@ export default function VlogScreen() {
           <PrimaryButton label="Delete" onPress={handleConfirmDeleteComment} />
         </View>
       </Sheet>
+
+      {/* ─── DELETE REPLY CONFIRMATION SHEET ─────────────────────────────── */}
+      <Sheet ref={deleteReplySheetRef} snapPoints={['28%']}>
+        <View style={styles.sheetHeader}>
+          <AppText variant="title2">Delete reply?</AppText>
+          <AppText variant="footnote" color="secondary">
+            This reply will be removed.
+          </AppText>
+        </View>
+        <View style={styles.deleteSheetButtons}>
+          <PrimaryButton
+            label="Delete"
+            onPress={() => {
+              void handleConfirmDeleteReply();
+            }}
+          />
+        </View>
+      </Sheet>
+
+      {/* ─── REPLY CAPTURE & VIEWER MODALS ───────────────────────────────── */}
+      <ReplyCaptureModal
+        visible={replyCaptureMode !== null}
+        mode={replyCaptureMode ?? 'video'}
+        onClose={closeReplyCapture}
+        onSubmit={handleSubmitReply}
+      />
+
+      <ReplyViewerModal
+        reply={viewingReply}
+        isMine={viewingReply?.user_id === myProfile?.id}
+        onClose={() => {
+          setViewingReply(null);
+          if (!isEnded) {
+            try {
+              player.play();
+            } catch {
+              // ignore
+            }
+          }
+        }}
+        onDelete={(r) => {
+          void handleConfirmDeleteReply(r);
+        }}
+      />
 
       {/* ─── MODERATION ACTION SHEET ───────────────────────────────────────── */}
       <ModerationActionSheet
@@ -1501,5 +1755,73 @@ const styles = StyleSheet.create({
   deleteSheetButtons: {
     paddingHorizontal: Spacing.m,
     paddingTop: Spacing.s,
+  },
+  videoReplyButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    overflow: 'hidden',
+  },
+  videoReplyBlur: {
+    flex: 1,
+    backgroundColor: 'rgba(28,28,30,0.7)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  repliesBubbleStrip: {
+    gap: Spacing.m,
+    paddingVertical: Spacing.xs,
+  },
+  replyBubble: {
+    position: 'relative',
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    borderWidth: 1.5,
+    borderColor: Colors.textPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  replyBubbleBadge: {
+    position: 'absolute',
+    bottom: -2,
+    right: -2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: Colors.surface2,
+    borderWidth: 1,
+    borderColor: Colors.black,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  endCardRepliesWrap: {
+    alignItems: 'center',
+    gap: Spacing.s,
+    marginTop: Spacing.m,
+  },
+  endCardRepliesLabel: {
+    letterSpacing: 0.8,
+  },
+  sheetRepliesRow: {
+    paddingHorizontal: Spacing.m,
+    paddingBottom: Spacing.s,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Colors.separator,
+  },
+  mentionStrip: {
+    paddingHorizontal: Spacing.m,
+    paddingVertical: Spacing.xs,
+    gap: Spacing.s,
+  },
+  mentionChip: {
+    backgroundColor: Colors.surface2,
+    borderRadius: Radii.pill,
+    paddingHorizontal: Spacing.m,
+    paddingVertical: 6,
+  },
+  mentionChipText: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
   },
 });

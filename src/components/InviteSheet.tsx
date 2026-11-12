@@ -22,7 +22,7 @@ export const InviteSheet = forwardRef<BottomSheetModal, InviteSheetProps>(
   ({ groupName, inviteCode, onDismiss }, ref) => {
     const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-    const shareText = `Join "${groupName}" on shft. Each day, one of us films their day. Code: ${inviteCode} shft://join/${inviteCode}`;
+    const shareText = `Join "${groupName}" on shft. Each day, one of us films their day. Code: ${inviteCode} https://shft.app/j/${inviteCode}`;
 
     const handleCopy = async () => {
       void Haptics.selectionAsync().catch(() => {});

@@ -3,7 +3,11 @@
 // and picks one member when local hour >= group.pick_hour and no pick exists today.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.48.1';
-import { sendPushNotifications, type PushMessage } from '../_shared/push.ts';
+import {
+  sendPushNotifications,
+  filterQuietHoursRecipients,
+  type PushMessage,
+} from '../_shared/push.ts';
 
 function getLocalParts(
   date: Date,
@@ -287,9 +291,12 @@ Deno.serve(async (req) => {
         .maybeSingle();
       const pickedName = (pickedProfile?.name as string | null) ?? 'A friend';
 
-      const unmutedOtherIds = members
-        .filter((m) => m.user_id !== chosenUserId && !m.muted)
-        .map((m) => m.user_id as string);
+      const unmutedOtherIds = await filterQuietHoursRecipients(
+        supabase,
+        members
+          .filter((m) => m.user_id !== chosenUserId && !m.muted)
+          .map((m) => m.user_id as string),
+      );
 
       if (unmutedOtherIds.length > 0) {
         const { data: otherTokens } = await supabase

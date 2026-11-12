@@ -70,3 +70,51 @@ export async function sendPushNotifications(
   return results;
 }
 
+/** Returns true if the current local hour in `timezone` is in quiet hours (23:00–07:59). */
+export function isInQuietHours(timezone = 'Asia/Kolkata'): boolean {
+  try {
+    const hourStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone || 'Asia/Kolkata',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).format(new Date());
+    const hour = parseInt(hourStr, 10) % 24;
+    return hour >= 23 || hour < 8;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Filter a list of recipient user IDs, removing any user who has
+ * quiet_hours_enabled = true and is currently between 23:00 and 08:00 local time.
+ */
+export async function filterQuietHoursRecipients(
+  // deno-lint-ignore no-explicit-any
+  adminClient: any,
+  userIds: string[],
+): Promise<string[]> {
+  if (userIds.length === 0) return [];
+
+  const { data: profiles } = await adminClient
+    .from('profiles')
+    .select('id, quiet_hours_enabled, timezone')
+    .in('id', userIds);
+
+  if (!profiles || profiles.length === 0) return userIds;
+
+  const profileMap = new Map<string, { quiet_hours_enabled?: boolean; timezone?: string }>(
+    profiles.map((p: { id: string; quiet_hours_enabled?: boolean; timezone?: string }) => [
+      p.id,
+      p,
+    ]),
+  );
+
+  return userIds.filter((uid) => {
+    const prof = profileMap.get(uid);
+    const enabled = prof?.quiet_hours_enabled ?? true;
+    if (!enabled) return true;
+    return !isInQuietHours(prof?.timezone || 'Asia/Kolkata');
+  });
+}
+

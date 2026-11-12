@@ -2,7 +2,11 @@
 // Notifies group members when someone posts their day.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.48.1';
-import { sendPushNotifications, type PushMessage } from '../_shared/push.ts';
+import {
+  sendPushNotifications,
+  filterQuietHoursRecipients,
+  type PushMessage,
+} from '../_shared/push.ts';
 
 Deno.serve(async (req) => {
   const authHeader = req.headers.get('Authorization');
@@ -85,21 +89,25 @@ Deno.serve(async (req) => {
     const authorName = authorProfile?.name ?? 'A friend';
     const groupName = group?.name ?? 'your group';
 
-    // Fetch other members in the group (excluding the author)
+    // Fetch other non-muted members in the group (excluding the author)
     const { data: members, error: membersError } = await adminClient
       .from('group_members')
-      .select('user_id')
+      .select('user_id, muted')
       .eq('group_id', vlog.group_id)
       .neq('user_id', user.id);
 
-    if (membersError || !members || members.length === 0) {
+    const activeMemberIds = (members ?? [])
+      .filter((m) => !m.muted)
+      .map((m) => m.user_id as string);
+
+    const memberIds = await filterQuietHoursRecipients(adminClient, activeMemberIds);
+
+    if (membersError || memberIds.length === 0) {
       return new Response(
-        JSON.stringify({ success: true, recipients: 0, message: 'No other members' }),
+        JSON.stringify({ success: true, recipients: 0, message: 'No eligible members' }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
-
-    const memberIds = members.map((m) => m.user_id);
 
     // Fetch push tokens for all recipients
     const { data: tokens } = await adminClient

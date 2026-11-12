@@ -23,4 +23,6 @@ export * from './OfflineBar';
 export * from './PreparingVideoModal';
 export * from './ClipOverlayView';
 export * from './ClipEditModal';
+export * from './FindFriendsModal';
+export * from './ReplyCaptureModal';
 

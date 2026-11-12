@@ -1,18 +1,30 @@
-import React from 'react';
-import { View, StyleSheet, ScrollView } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { View, StyleSheet, ScrollView, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { Haptics } from '@/lib/haptics';
 
 import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
 import { GroupedList, ListRow } from '@/components/GroupedList';
+import { PrimaryButton } from '@/components/PrimaryButton';
+import { TextButton } from '@/components/TextButton';
+import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
+import { Toast } from '@/components/Toast';
+import { FindFriendsModal } from '@/components/FindFriendsModal';
 import { useQuery } from '@tanstack/react-query';
 import { useMyProfile } from '@/hooks/useProfile';
-import { getMyBadges } from '@/lib/api';
+import {
+  getMyBadges,
+  getMyContactDiscoverability,
+  setMyContactDiscoverability,
+  updateMyQuietHours,
+} from '@/lib/api';
+import { useAppStore } from '@/store/useAppStore';
 import { supabase } from '@/lib/supabase';
-import { Colors, Spacing } from '@/theme';
+import { Colors, Radii, Spacing } from '@/theme';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -21,6 +33,95 @@ export default function ProfileScreen() {
     queryKey: ['my-badges'],
     queryFn: getMyBadges,
   });
+
+  const quietHoursEnabled = useAppStore((state) => state.quietHoursEnabled);
+  const setQuietHoursEnabled = useAppStore((state) => state.setQuietHoursEnabled);
+
+  const [discoverable, setDiscoverable] = useState(false);
+  const [hasHash, setHasHash] = useState(false);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [findFriendsVisible, setFindFriendsVisible] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const phoneSheetRef = useRef<BottomSheetModal>(null);
+
+  useEffect(() => {
+    void getMyContactDiscoverability().then((state) => {
+      setDiscoverable(state.discoverable);
+      setHasHash(state.hasHash);
+    });
+  }, []);
+
+  const handleToggleDiscoverable = async (nextVal: boolean) => {
+    void Haptics.selectionAsync().catch(() => {});
+    if (!nextVal) {
+      setDiscoverable(false);
+      try {
+        await setMyContactDiscoverability(false);
+      } catch (err: unknown) {
+        setDiscoverable(true);
+        setToastMessage(
+          err instanceof Error ? err.message : 'Could not update setting.',
+        );
+      }
+      return;
+    }
+
+    const { data: { session } } = await supabase.auth.getSession();
+    const authPhone = session?.user?.phone;
+
+    if (authPhone || hasHash) {
+      setDiscoverable(true);
+      try {
+        if (authPhone) {
+          await setMyContactDiscoverability(true, authPhone);
+          setHasHash(true);
+        } else {
+          const { error } = await supabase
+            .from('contact_hashes')
+            .update({ discoverable: true })
+            .eq('user_id', session?.user?.id ?? '');
+          if (error) throw new Error(error.message);
+        }
+      } catch (err: unknown) {
+        setDiscoverable(false);
+        setToastMessage(
+          err instanceof Error ? err.message : 'Could not enable discovery.',
+        );
+      }
+    } else {
+      setPhoneInput('');
+      phoneSheetRef.current?.present();
+    }
+  };
+
+  const handleConfirmPhoneDiscovery = async () => {
+    if (!phoneInput.trim() || savingPhone) return;
+    setSavingPhone(true);
+    try {
+      await setMyContactDiscoverability(true, phoneInput);
+      setDiscoverable(true);
+      setHasHash(true);
+      phoneSheetRef.current?.dismiss();
+      void Haptics.notificationAsync(
+        Haptics.NotificationFeedbackType.Success,
+      ).catch(() => {});
+      setToastMessage('Friends with your number can now find you.');
+    } catch (err: unknown) {
+      setToastMessage(
+        err instanceof Error ? err.message : 'Enter a valid phone number.',
+      );
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  const handleToggleQuietHours = (val: boolean) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setQuietHoursEnabled(val);
+    void updateMyQuietHours(val);
+  };
 
   const handleLogout = async () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -77,12 +178,39 @@ export default function ProfileScreen() {
             onPress={handleEditProfile}
           />
           <ListRow
+            title="Quiet hours"
+            subtitle="Silence non-urgent alerts from 11 PM to 8 AM"
+            switchValue={quietHoursEnabled}
+            onSwitchChange={handleToggleQuietHours}
+          />
+          <ListRow
             title="Settings"
             showChevron
             value=""
             onPress={() => {
               void Haptics.selectionAsync().catch(() => {});
               router.push('/settings' as never);
+            }}
+            isLast
+          />
+        </GroupedList>
+
+        {/* Friends Discovery (Opt-in & Hashed) */}
+        <GroupedList header="FRIENDS">
+          <ListRow
+            title="Allow friends with my number to find me"
+            switchValue={discoverable}
+            onSwitchChange={(val) => {
+              void handleToggleDiscoverable(val);
+            }}
+          />
+          <ListRow
+            title="Find friends from contacts"
+            subtitle="Phone numbers are hashed on your device"
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              setFindFriendsVisible(true);
             }}
             isLast
           />
@@ -130,6 +258,51 @@ export default function ProfileScreen() {
           />
         </GroupedList>
       </ScrollView>
+
+      {/* Phone Prompt Sheet for Contact Discovery */}
+      <Sheet ref={phoneSheetRef} snapPoints={['46%']}>
+        <View style={styles.phoneSheetBody}>
+          <AppText variant="headline">Your phone number</AppText>
+          <AppText variant="subhead" color="secondary" style={styles.phoneSheetSub}>
+            We hash your number on your phone with SHA-256. Your raw number is never uploaded.
+          </AppText>
+          <TextInput
+            style={styles.phoneInput}
+            value={phoneInput}
+            onChangeText={setPhoneInput}
+            placeholder="+91 98765 43210"
+            placeholderTextColor={Colors.textSecondary}
+            keyboardType="phone-pad"
+            autoFocus
+          />
+          <View style={styles.phoneSheetActions}>
+            <PrimaryButton
+              label="Enable discovery"
+              loading={savingPhone}
+              disabled={!phoneInput.trim() || savingPhone}
+              onPress={() => {
+                void handleConfirmPhoneDiscovery();
+              }}
+            />
+            <TextButton
+              label="Cancel"
+              onPress={() => phoneSheetRef.current?.dismiss()}
+            />
+          </View>
+        </View>
+      </Sheet>
+
+      {/* Contacts Friend Finder */}
+      <FindFriendsModal
+        visible={findFriendsVisible}
+        onClose={() => setFindFriendsVisible(false)}
+      />
+
+      <Toast
+        message={toastMessage ?? ''}
+        visible={toastMessage !== null}
+        onHide={() => setToastMessage(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -169,5 +342,27 @@ const styles = StyleSheet.create({
   },
   profileTextLoading: {
     gap: Spacing.s,
+  },
+  phoneSheetBody: {
+    gap: Spacing.m,
+    paddingTop: Spacing.s,
+  },
+  phoneSheetSub: {
+    lineHeight: 20,
+  },
+  phoneInput: {
+    backgroundColor: Colors.surface2,
+    borderRadius: Radii.button,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+    height: 48,
+    paddingHorizontal: Spacing.m,
+    color: Colors.textPrimary,
+    fontSize: 17,
+  },
+  phoneSheetActions: {
+    gap: Spacing.s,
+    alignItems: 'center',
+    marginTop: Spacing.xs,
   },
 });

@@ -25,6 +25,7 @@ import { Haptics } from '@/lib/haptics';
 import { useAppStore } from '@/store/useAppStore';
 import { useUploadStore } from '@/store/useUploadStore';
 import { useDeleteAccount } from '@/hooks/useSocial';
+import { updateMyQuietHours } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import { Colors, Radii, Spacing } from '@/theme';
 
@@ -34,6 +35,8 @@ export default function SettingsScreen() {
   const setSoundsEnabled = useAppStore((state) => state.setSoundsEnabled);
   const analyticsEnabled = useAppStore((state) => state.analyticsEnabled);
   const setAnalyticsEnabled = useAppStore((state) => state.setAnalyticsEnabled);
+  const quietHoursEnabled = useAppStore((state) => state.quietHoursEnabled);
+  const setQuietHoursEnabled = useAppStore((state) => state.setQuietHoursEnabled);
   const resetOnboardingFlags = useAppStore((state) => state.resetOnboardingFlags);
   const clearStuckClips = useUploadStore((state) => state.clearStuckClips);
 
@@ -57,6 +60,12 @@ export default function SettingsScreen() {
   const handleToggleAnalytics = (val: boolean) => {
     void Haptics.selectionAsync().catch(() => {});
     setAnalyticsEnabled(val);
+  };
+
+  const handleToggleQuietHours = (val: boolean) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setQuietHoursEnabled(val);
+    void updateMyQuietHours(val);
   };
 
   const handleSendFeedback = async () => {
@@ -141,6 +150,12 @@ export default function SettingsScreen() {
             subtitle="System permissions and alerts"
             showChevron
             onPress={handleOpenSystemSettings}
+          />
+          <ListRow
+            title="Quiet hours"
+            subtitle="11 PM – 8 AM local time"
+            switchValue={quietHoursEnabled}
+            onSwitchChange={handleToggleQuietHours}
           />
           <ListRow
             title="Sounds"

@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -78,6 +79,7 @@ export default function JoinGroupScreen() {
     try {
       const groupId = await joinGroup(cleanCode);
       void track('group_joined', { groupId });
+      void track('joined_from_invite', { groupId, code: cleanCode });
       void Haptics.notificationAsync(
         Haptics.NotificationFeedbackType.Success,
       ).catch(() => {});
@@ -120,11 +122,29 @@ export default function JoinGroupScreen() {
     }
   };
 
-  // If code was provided via deep link, trigger submit once mounted
+  // If code was provided via deep link, trigger submit once mounted; otherwise check clipboard for copied web invite code
   useEffect(() => {
     if (initialCode.length === CODE_LENGTH) {
+      void track('invite_link_opened', { code: initialCode });
       void handleJoin(initialCode);
+      return;
     }
+
+    let isMounted = true;
+    void Clipboard.getStringAsync()
+      .then((clipText) => {
+        if (!isMounted || !clipText) return;
+        const cleaned = clipText.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (cleaned.length === CODE_LENGTH) {
+          setCode(cleaned);
+          void track('install_from_invite', { code: cleaned });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

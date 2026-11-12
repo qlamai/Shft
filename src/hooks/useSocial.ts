@@ -14,12 +14,16 @@ import {
   getBlocked,
   getBlockedUsers,
   deleteAccount,
+  getReplies,
+  uploadReply,
+  deleteReply,
 } from '@/lib/api';
 
 export const socialKeys = {
   reactions: (vlogId: string) => ['vlogs', vlogId, 'reactions'] as const,
   comments: (vlogId: string) => ['vlogs', vlogId, 'comments'] as const,
   viewers: (vlogId: string) => ['vlogs', vlogId, 'viewers'] as const,
+  replies: (vlogId: string) => ['vlogs', vlogId, 'replies'] as const,
 };
 
 export const moderationKeys = {
@@ -177,5 +181,44 @@ export const useUnblockUser = useUnblock;
 export function useDeleteAccount() {
   return useMutation({
     mutationFn: deleteAccount,
+  });
+}
+
+// ─── Replies (Video & Selfie) ────────────────────────────────────────────────
+
+export function useReplies(vlogId: string) {
+  return useQuery({
+    queryKey: socialKeys.replies(vlogId),
+    queryFn: () => getReplies(vlogId),
+    enabled: !!vlogId,
+  });
+}
+
+export function useUploadReply() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      groupId: string;
+      vlogId: string;
+      kind: 'video' | 'selfie';
+      localUri: string;
+    }) => uploadReply(params.groupId, params.vlogId, params.kind, params.localUri),
+    onSuccess: (_data, { vlogId }) => {
+      void qc.invalidateQueries({ queryKey: socialKeys.replies(vlogId) });
+    },
+  });
+}
+
+export function useDeleteReply() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      replyId: string;
+      storagePath: string;
+      vlogId: string;
+    }) => deleteReply({ id: params.replyId, storage_path: params.storagePath }),
+    onSuccess: (_data, { vlogId }) => {
+      void qc.invalidateQueries({ queryKey: socialKeys.replies(vlogId) });
+    },
   });
 }

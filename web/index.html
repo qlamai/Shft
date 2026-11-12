@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <title>shft — Join group</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --black: #000000;
+      --surface1: #1C1C1E;
+      --surface2: #2C2C2E;
+      --text: #FFFFFF;
+      --secondary: #8E8E93;
+      --amber: #FF9F0A;
+      --hairline: rgba(255, 255, 255, 0.14);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background-color: var(--black);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface1);
+      border: 0.5px solid var(--hairline);
+      border-radius: 20px;
+      padding: 28px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      text-align: center;
+    }
+
+    .wordmark {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.6px;
+      color: var(--text);
+    }
+
+    .tagline {
+      font-size: 13px;
+      color: var(--secondary);
+      margin-top: 4px;
+    }
+
+    .invite-label {
+      font-size: 12px;
+      letter-spacing: 0.8px;
+      text-transform: uppercase;
+      color: var(--secondary);
+      margin-bottom: 8px;
+    }
+
+    .code-box {
+      background: var(--surface2);
+      border: 0.5px solid var(--hairline);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .code {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 4px;
+      color: var(--text);
+    }
+
+    .copy-btn {
+      background: transparent;
+      border: none;
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: 8px;
+    }
+
+    .copy-btn:active {
+      opacity: 0.6;
+    }
+
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .primary-btn {
+      display: block;
+      width: 100%;
+      height: 50px;
+      line-height: 50px;
+      border-radius: 12px;
+      background: var(--text);
+      color: var(--black);
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+    }
+
+    .store-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .store-btn {
+      display: block;
+      height: 44px;
+      line-height: 44px;
+      border-radius: 12px;
+      background: var(--surface2);
+      border: 0.5px solid var(--hairline);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .footnote {
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--secondary);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header>
+      <div class="wordmark">shft</div>
+      <div class="tagline">One friend. One day. Every day.</div>
+    </header>
+
+    <section>
+      <div class="invite-label">Group Invite Code</div>
+      <div class="code-box">
+        <span id="invite-code" class="code">--------</span>
+        <button id="copy-btn" class="copy-btn" type="button">Copy</button>
+      </div>
+    </section>
+
+    <section class="actions">
+      <a id="open-app-btn" class="primary-btn" href="shft://join">Open in shft</a>
+      <div class="store-row">
+        <a id="ios-store-btn" class="store-btn" href="https://apps.apple.com" target="_blank" rel="noopener noreferrer">App Store</a>
+        <a id="android-store-btn" class="store-btn" href="https://play.google.com/store" target="_blank" rel="noopener noreferrer">Google Play</a>
+      </div>
+    </section>
+
+    <p id="status-note" class="footnote">
+      Each day, one friend films their day. Copy the code above to join right after installing shft.
+    </p>
+  </main>
+
+  <script>
+    (function () {
+      function extractCode() {
+        var pathParts = window.location.pathname.split('/').filter(Boolean);
+        var jIndex = pathParts.indexOf('j');
+        if (jIndex !== -1 && pathParts[jIndex + 1]) {
+          return pathParts[jIndex + 1].toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+        }
+        var params = new URLSearchParams(window.location.search);
+        var q = params.get('code');
+        if (q) {
+          return q.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+        }
+        return '';
+      }
+
+      var code = extractCode();
+      var codeEl = document.getElementById('invite-code');
+      var openBtn = document.getElementById('open-app-btn');
+      var copyBtn = document.getElementById('copy-btn');
+      var iosBtn = document.getElementById('ios-store-btn');
+      var androidBtn = document.getElementById('android-store-btn');
+      var noteEl = document.getElementById('status-note');
+
+      var deepLink = code ? 'shft://join/' + encodeURIComponent(code) : 'shft://';
+      if (codeEl && code) {
+        codeEl.textContent = code;
+      }
+      if (openBtn) {
+        openBtn.href = deepLink;
+      }
+
+      function copyCodeQuietly(showFeedback) {
+        if (!code || !navigator.clipboard) return;
+        navigator.clipboard.writeText(code).then(function () {
+          if (showFeedback && copyBtn) {
+            copyBtn.textContent = 'Copied';
+            setTimeout(function () {
+              copyBtn.textContent = 'Copy';
+            }, 2000);
+          }
+        }).catch(function () {});
+      }
+
+      if (copyBtn) {
+        copyBtn.addEventListener('click', function () {
+          copyCodeQuietly(true);
+        });
+      }
+
+      if (iosBtn) {
+        iosBtn.addEventListener('click', function () {
+          copyCodeQuietly(false);
+        });
+      }
+
+      if (androidBtn) {
+        androidBtn.addEventListener('click', function () {
+          copyCodeQuietly(false);
+        });
+      }
+
+      // On mobile browsers, attempt opening the native app deep link automatically
+      var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      if (isMobile && code) {
+        try {
+          window.location.href = deepLink;
+        } catch (e) {}
+        if (noteEl) {
+          noteEl.textContent = 'If shft did not open, copy the code above and get shft from your app store.';
+        }
+      }
+    })();
+  </script>
+</body>
+</html>
+

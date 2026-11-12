@@ -4,6 +4,7 @@
  * Screens and hooks import from this file only.
  */
 import * as LegacyFileSystem from 'expo-file-system/legacy';
+import * as Crypto from 'expo-crypto';
 import { supabase } from '@/lib/supabase';
 import type { Tables } from '@/lib/supabase';
 import type { Json } from '@/types/database';
@@ -982,27 +983,27 @@ export async function getMusicTracks(): Promise<MusicTrack[]> {
   return tracks;
 }
 
-export async function uploadVoiceoverAudio(
-  groupId: string,
-  pickId: string,
-  clipId: string,
-  localAudioUri: string,
+async function uploadObjectNative(
+  bucket: string,
+  storagePath: string,
+  localUri: string,
+  contentType: string,
 ): Promise<string> {
-  const storagePath = `${groupId}/${pickId}/${clipId}_vo.m4a`;
   const {
     data: { session },
   } = await supabase.auth.getSession();
-  const token = session?.access_token || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+  const token =
+    session?.access_token || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
-  const uploadUrl = `${supabaseUrl}/storage/v1/object/clips/${storagePath}`;
+  const uploadUrl = `${supabaseUrl}/storage/v1/object/${bucket}/${storagePath}`;
 
-  const result = await LegacyFileSystem.uploadAsync(uploadUrl, localAudioUri, {
+  const result = await LegacyFileSystem.uploadAsync(uploadUrl, localUri, {
     httpMethod: 'POST',
     uploadType: LegacyFileSystem.FileSystemUploadType.BINARY_CONTENT,
     headers: {
       Authorization: `Bearer ${token}`,
       apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
-      'Content-Type': 'audio/m4a',
+      'Content-Type': contentType,
       'x-upsert': 'true',
     },
   });
@@ -1014,9 +1015,19 @@ export async function uploadVoiceoverAudio(
     bodyLower.includes('duplicate');
 
   if (!isDuplicate && (result.status < 200 || result.status >= 300)) {
-    raise(`Voiceover upload failed (${result.status}): ${result.body}`);
+    raise(`Upload failed (${result.status}): ${result.body}`);
   }
   return storagePath;
+}
+
+export async function uploadVoiceoverAudio(
+  groupId: string,
+  pickId: string,
+  clipId: string,
+  localAudioUri: string,
+): Promise<string> {
+  const storagePath = `${groupId}/${pickId}/${clipId}_vo.m4a`;
+  return uploadObjectNative('clips', storagePath, localAudioUri, 'audio/m4a');
 }
 
 export async function deleteClip(clipId: string): Promise<void> {
@@ -1098,6 +1109,15 @@ export async function addComment(vlogId: string, body: string): Promise<Comment>
     .single();
 
   if (error) raise(error.message);
+
+  if (/@[a-z0-9_.]{3,20}/i.test(body)) {
+    void notifySocial({
+      type: 'comment_mention',
+      vlogId,
+      commentBody: body,
+    });
+  }
+
   return data;
 }
 
@@ -1582,5 +1602,264 @@ export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
   }
 
   return results;
+}
+
+// =========================================================
+// STEP 14: SOCIAL LAYER (CONTACTS DISCOVERY, REPLIES, MENTIONS, QUIET HOURS)
+// =========================================================
+
+/**
+ * Normalize a raw phone string to E.164 format.
+ * Defaults 10-digit Indian numbers (and 0-prefixed 11-digit numbers) to +91.
+ */
+export function normalizePhoneToE164(
+  rawPhone: string,
+  defaultCountryPrefix = '+91',
+): string | null {
+  const trimmed = rawPhone.trim();
+  if (!trimmed) return null;
+
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15) return null;
+
+  if (hasPlus) {
+    return `+${digits}`;
+  }
+
+  // Strip domestic trunk 0 (e.g. 09876543210 -> 9876543210)
+  const national = digits.length === 11 && digits.startsWith('0') ? digits.slice(1) : digits;
+
+  // If already starts with 91 and length is 12 (91 + 10 digits)
+  if (national.length === 12 && national.startsWith('91')) {
+    return `+${national}`;
+  }
+
+  if (national.length === 10) {
+    return `${defaultCountryPrefix}${national}`;
+  }
+
+  return `${defaultCountryPrefix}${national}`;
+}
+
+/** Hash an E.164 phone number locally using SHA-256. Never sends raw numbers to server. */
+export async function hashPhoneE164(e164Phone: string): Promise<string> {
+  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, e164Phone);
+}
+
+export async function getMyContactDiscoverability(): Promise<{
+  discoverable: boolean;
+  hasHash: boolean;
+}> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { discoverable: false, hasHash: false };
+
+  const { data } = await supabase
+    .from('contact_hashes')
+    .select('discoverable, phone_hash')
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  return {
+    discoverable: data?.discoverable ?? false,
+    hasHash: !!data?.phone_hash,
+  };
+}
+
+export async function setMyContactDiscoverability(
+  discoverable: boolean,
+  rawPhone?: string,
+): Promise<void> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) raise('Not signed in.');
+
+  if (discoverable) {
+    const phoneSource = rawPhone || user.phone || '';
+    const e164 = normalizePhoneToE164(phoneSource);
+    if (!e164) {
+      raise('Enter a valid phone number so friends can find you.');
+    }
+    const phoneHash = await hashPhoneE164(e164);
+
+    const { error } = await supabase
+      .from('contact_hashes')
+      .upsert(
+        {
+          user_id: user.id,
+          phone_hash: phoneHash,
+          discoverable: true,
+        },
+        { onConflict: 'user_id' },
+      );
+
+    if (error) raise(error.message);
+    return;
+  }
+
+  const { error } = await supabase
+    .from('contact_hashes')
+    .update({ discoverable: false })
+    .eq('user_id', user.id);
+
+  if (error) raise(error.message);
+}
+
+export interface DiscoveredFriend {
+  id: string;
+  name: string;
+  username: string | null;
+  avatar_url: string | null;
+}
+
+export async function findFriendsByHashes(
+  hashes: string[],
+): Promise<DiscoveredFriend[]> {
+  if (hashes.length === 0) return [];
+  const { data, error } = await supabase.rpc('find_friends', {
+    p_hashes: hashes.slice(0, 500),
+  });
+  if (error) raise(error.message);
+  return (data ?? []) as DiscoveredFriend[];
+}
+
+export async function updateMyQuietHours(enabled: boolean): Promise<void> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return;
+
+  let localTz = 'Asia/Kolkata';
+  try {
+    localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
+  } catch {
+    localTz = 'Asia/Kolkata';
+  }
+
+  const { error } = await supabase
+    .from('profiles')
+    .update({
+      quiet_hours_enabled: enabled,
+      timezone: localTz,
+    })
+    .eq('id', user.id);
+
+  if (error) {
+    console.warn('[updateMyQuietHours] skipped:', error.message);
+  }
+}
+
+export type Reply = Tables<'replies'>;
+
+export interface ReplyWithProfile extends Reply {
+  profile: Profile | null;
+  signedUrl: string;
+}
+
+export async function getReplies(vlogId: string): Promise<ReplyWithProfile[]> {
+  if (!vlogId) return [];
+
+  const { data: rows, error } = await supabase
+    .from('replies')
+    .select('*')
+    .eq('vlog_id', vlogId)
+    .order('created_at', { ascending: true });
+
+  if (error) raise(error.message);
+  if (!rows || rows.length === 0) return [];
+
+  const userIds = Array.from(new Set(rows.map((r) => r.user_id)));
+  const { data: profiles } = await supabase
+    .from('profiles')
+    .select('*')
+    .in('id', userIds);
+
+  const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]));
+  const paths = rows.map((r) => r.storage_path);
+  const { data: signed } = await supabase.storage
+    .from('replies')
+    .createSignedUrls(paths, 3600);
+
+  const urlMap = new Map((signed ?? []).map((s) => [s.path, s.signedUrl]));
+
+  return rows.map((r) => ({
+    ...r,
+    profile: profileMap.get(r.user_id) ?? null,
+    signedUrl: urlMap.get(r.storage_path) ?? '',
+  }));
+}
+
+export async function uploadReply(
+  groupId: string,
+  vlogId: string,
+  kind: 'video' | 'selfie',
+  localUri: string,
+): Promise<ReplyWithProfile> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) raise('Not signed in.');
+
+  const replyId = Crypto.randomUUID();
+  const ext = kind === 'video' ? 'mp4' : 'jpg';
+  const contentType = kind === 'video' ? 'video/mp4' : 'image/jpeg';
+  const storagePath = `${groupId}/${vlogId}/${replyId}.${ext}`;
+
+  await uploadObjectNative('replies', storagePath, localUri, contentType);
+
+  const { data: inserted, error } = await supabase
+    .from('replies')
+    .insert({
+      id: replyId,
+      vlog_id: vlogId,
+      user_id: user.id,
+      kind,
+      storage_path: storagePath,
+    })
+    .select()
+    .single();
+
+  if (error) raise(error.message);
+
+  const { data: signed } = await supabase.storage
+    .from('replies')
+    .createSignedUrl(storagePath, 3600);
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  // Notify vlogger quietly via Edge Function
+  void notifySocial({
+    type: kind === 'video' ? 'video_reply' : 'selfie_reply',
+    vlogId,
+  });
+
+  return {
+    ...inserted,
+    profile: profile ?? null,
+    signedUrl: signed?.signedUrl ?? '',
+  };
+}
+
+export async function deleteReply(reply: {
+  id: string;
+  storage_path: string;
+}): Promise<void> {
+  const { error } = await supabase.from('replies').delete().eq('id', reply.id);
+  if (error) raise(error.message);
+
+  void supabase.storage.from('replies').remove([reply.storage_path]).catch(() => {});
+}
+
+export async function notifySocial(params: {
+  type: 'comment_mention' | 'video_reply' | 'selfie_reply';
+  vlogId: string;
+  commentBody?: string;
+}): Promise<void> {
+  try {
+    await supabase.functions.invoke('notify-social', {
+      body: params,
+    });
+  } catch (err) {
+    console.warn('[notifySocial] skipped:', err);
+  }
 }
 

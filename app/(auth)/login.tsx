@@ -3,6 +3,7 @@ import {
   View,
   StyleSheet,
   TextInput,
+  Pressable,
   KeyboardAvoidingView,
   Platform,
   TouchableWithoutFeedback,
@@ -15,12 +16,34 @@ import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
+import { Haptics } from '@/lib/haptics';
 import { supabase } from '@/lib/supabase';
 import { Colors, Spacing } from '@/theme';
 
+type AuthMode = 'email' | 'phone';
+
+function normalizeE164(raw: string, countryPrefix: string): string {
+  const cleaned = raw.trim().replace(/[\s\-()]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) {
+    return `+${cleaned.slice(1).replace(/\D/g, '')}`;
+  }
+  const digits = cleaned.replace(/\D/g, '');
+  if (!digits) return '';
+  const prefix = countryPrefix.startsWith('+')
+    ? `+${countryPrefix.slice(1).replace(/\D/g, '')}`
+    : `+${countryPrefix.replace(/\D/g, '')}`;
+  // Strip leading 0 if domestic format
+  const trimmedDigits = digits.startsWith('0') && digits.length === 11 ? digits.slice(1) : digits;
+  return `${prefix}${trimmedDigits}`;
+}
+
 export default function LoginScreen() {
   const router = useRouter();
+  const [mode, setMode] = useState<AuthMode>('email');
   const [email, setEmail] = useState('');
+  const [countryPrefix, setCountryPrefix] = useState('+91');
+  const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -28,7 +51,43 @@ export default function LoginScreen() {
     setToastMessage(message);
   };
 
+  const handleModeChange = (nextMode: AuthMode) => {
+    if (nextMode === mode) return;
+    void Haptics.selectionAsync().catch(() => {});
+    setMode(nextMode);
+  };
+
   const handleSendCode = async () => {
+    if (mode === 'phone') {
+      const e164 = normalizeE164(phone, countryPrefix);
+      if (!/^\+[1-9]\d{7,14}$/.test(e164)) {
+        showToast('Enter a valid phone number.');
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const { error } = await supabase.auth.signInWithOtp({
+          phone: e164,
+          options: { shouldCreateUser: true },
+        });
+        if (error) {
+          showToast(error.message);
+        } else {
+          router.push({
+            pathname: '/(auth)/verify',
+            params: { phone: e164 },
+          });
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Couldn’t send SMS code.';
+        showToast(msg);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     const trimmed = email.trim().toLowerCase();
     if (!trimmed || !trimmed.includes('@')) {
       showToast('Enter a valid email address.');
@@ -76,6 +135,8 @@ export default function LoginScreen() {
     }
   };
 
+  const canSubmit = mode === 'email' ? !!email.trim() : !!phone.trim();
+
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -95,30 +156,99 @@ export default function LoginScreen() {
 
             {/* Content */}
             <View style={styles.content}>
+              {/* Calm Email / Phone Toggle */}
+              <View style={styles.segmentedControl}>
+                <Pressable
+                  onPress={() => handleModeChange('email')}
+                  style={[
+                    styles.segmentTab,
+                    mode === 'email' && styles.segmentTabActive,
+                  ]}
+                >
+                  <AppText
+                    variant="subhead"
+                    style={[
+                      styles.segmentText,
+                      mode === 'email' && styles.segmentTextActive,
+                    ]}
+                  >
+                    Email
+                  </AppText>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleModeChange('phone')}
+                  style={[
+                    styles.segmentTab,
+                    mode === 'phone' && styles.segmentTabActive,
+                  ]}
+                >
+                  <AppText
+                    variant="subhead"
+                    style={[
+                      styles.segmentText,
+                      mode === 'phone' && styles.segmentTextActive,
+                    ]}
+                  >
+                    Phone
+                  </AppText>
+                </Pressable>
+              </View>
+
               <View style={styles.header}>
                 <AppText variant="largeTitle" style={styles.title}>
-                  What’s your email?
+                  {mode === 'email' ? 'What’s your email?' : 'What’s your number?'}
                 </AppText>
                 <AppText variant="body" color="secondary" style={styles.subtitle}>
-                  We’ll send a 6-digit confirmation code.
+                  {mode === 'email'
+                    ? 'We’ll send a 6-digit confirmation code.'
+                    : 'We’ll text you a 6-digit confirmation code.'}
                 </AppText>
               </View>
 
-              <View style={styles.inputContainer}>
-                <TextInput
-                  style={styles.input}
-                  value={email}
-                  onChangeText={setEmail}
-                  placeholder="name@example.com"
-                  placeholderTextColor={Colors.textSecondary}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoFocus
-                  returnKeyType="go"
-                  onSubmitEditing={handleSendCode}
-                />
-              </View>
+              {mode === 'email' ? (
+                <View style={styles.inputContainer}>
+                  <TextInput
+                    style={styles.input}
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="name@example.com"
+                    placeholderTextColor={Colors.textSecondary}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoFocus
+                    returnKeyType="go"
+                    onSubmitEditing={handleSendCode}
+                  />
+                </View>
+              ) : (
+                <View style={styles.phoneRow}>
+                  <View style={[styles.inputContainer, styles.prefixBox]}>
+                    <TextInput
+                      style={styles.prefixInput}
+                      value={countryPrefix}
+                      onChangeText={setCountryPrefix}
+                      placeholder="+91"
+                      placeholderTextColor={Colors.textSecondary}
+                      keyboardType="phone-pad"
+                      maxLength={5}
+                    />
+                  </View>
+                  <View style={[styles.inputContainer, styles.phoneBox]}>
+                    <TextInput
+                      style={styles.input}
+                      value={phone}
+                      onChangeText={setPhone}
+                      placeholder="98765 43210"
+                      placeholderTextColor={Colors.textSecondary}
+                      keyboardType="phone-pad"
+                      autoFocus
+                      returnKeyType="go"
+                      onSubmitEditing={handleSendCode}
+                    />
+                  </View>
+                </View>
+              )}
             </View>
 
             {/* Bottom button */}
@@ -126,7 +256,7 @@ export default function LoginScreen() {
               <PrimaryButton
                 label="Send code"
                 loading={loading}
-                disabled={!email.trim() || loading}
+                disabled={!canSubmit || loading}
                 onPress={handleSendCode}
               />
             </View>
@@ -168,8 +298,32 @@ const styles = StyleSheet.create({
   },
   content: {
     flex: 1,
-    paddingTop: Spacing.xxl,
+    paddingTop: Spacing.l,
     gap: Spacing.xl,
+  },
+  segmentedControl: {
+    flexDirection: 'row',
+    backgroundColor: Colors.surface1,
+    borderRadius: 10,
+    padding: 3,
+  },
+  segmentTab: {
+    flex: 1,
+    paddingVertical: Spacing.s,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+  },
+  segmentTabActive: {
+    backgroundColor: Colors.surface3,
+  },
+  segmentText: {
+    color: Colors.textSecondary,
+    fontWeight: '500',
+  },
+  segmentTextActive: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
   },
   header: {
     gap: Spacing.xs,
@@ -191,6 +345,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.l,
     fontSize: 17,
     color: Colors.textPrimary,
+  },
+  phoneRow: {
+    flexDirection: 'row',
+    gap: Spacing.s,
+  },
+  prefixBox: {
+    width: 76,
+  },
+  prefixInput: {
+    height: 52,
+    textAlign: 'center',
+    fontSize: 17,
+    color: Colors.textPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  phoneBox: {
+    flex: 1,
   },
   footer: {
     paddingBottom: Spacing.m,

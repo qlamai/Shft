@@ -21,6 +21,10 @@ interface AppState {
   analyticsEnabled: boolean;
   setAnalyticsEnabled: (enabled: boolean) => void;
 
+  // Quiet hours (11 PM - 8 AM local time, enabled by default)
+  quietHoursEnabled: boolean;
+  setQuietHoursEnabled: (enabled: boolean) => void;
+
   // Seen reveals (each reveal plays once per pickId)
   seenPickIds: string[];
   markPickSeen: (pickId: string) => void;
@@ -51,6 +55,9 @@ export const useAppStore = create<AppState>()(
 
       analyticsEnabled: true,
       setAnalyticsEnabled: (enabled) => set({ analyticsEnabled: enabled }),
+
+      quietHoursEnabled: true,
+      setQuietHoursEnabled: (enabled) => set({ quietHoursEnabled: enabled }),
 
       seenPickIds: [],
       markPickSeen: (pickId) => {

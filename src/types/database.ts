@@ -161,6 +161,32 @@ export type Database = {
           },
         ]
       }
+      contact_hashes: {
+        Row: {
+          discoverable: boolean
+          phone_hash: string
+          user_id: string
+        }
+        Insert: {
+          discoverable?: boolean
+          phone_hash: string
+          user_id: string
+        }
+        Update: {
+          discoverable?: boolean
+          phone_hash?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contact_hashes_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       daily_picks: {
         Row: {
           deadline: string
@@ -405,6 +431,8 @@ export type Database = {
           created_at: string
           id: string
           name: string
+          quiet_hours_enabled: boolean
+          timezone: string
           username: string | null
         }
         Insert: {
@@ -412,6 +440,8 @@ export type Database = {
           created_at?: string
           id: string
           name: string
+          quiet_hours_enabled?: boolean
+          timezone?: string
           username?: string | null
         }
         Update: {
@@ -419,6 +449,8 @@ export type Database = {
           created_at?: string
           id?: string
           name?: string
+          quiet_hours_enabled?: boolean
+          timezone?: string
           username?: string | null
         }
         Relationships: []
@@ -478,6 +510,48 @@ export type Database = {
           },
           {
             foreignKeyName: "reactions_vlog_id_fkey"
+            columns: ["vlog_id"]
+            isOneToOne: false
+            referencedRelation: "vlogs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      replies: {
+        Row: {
+          created_at: string
+          id: string
+          kind: 'video' | 'selfie'
+          storage_path: string
+          user_id: string
+          vlog_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: 'video' | 'selfie'
+          storage_path: string
+          user_id: string
+          vlog_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: 'video' | 'selfie'
+          storage_path?: string
+          user_id?: string
+          vlog_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "replies_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "replies_vlog_id_fkey"
             columns: ["vlog_id"]
             isOneToOne: false
             referencedRelation: "vlogs"
@@ -797,6 +871,15 @@ export type Database = {
           isOneToOne: true
           isSetofReturn: false
         }
+      }
+      find_friends: {
+        Args: { p_hashes: string[] }
+        Returns: {
+          avatar_url: string | null
+          id: string
+          name: string
+          username: string | null
+        }[]
       }
       group_today: {
         Args: { p_group_id: string }

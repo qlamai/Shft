@@ -1,0 +1,13 @@
+{
+  "rewrites": [
+    {
+      "source": "/j/:code",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
+
