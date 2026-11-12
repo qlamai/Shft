@@ -612,31 +612,36 @@ export default function RecordScreen() {
     const clipToUpdate = editingClip;
     setEditingClip(null);
 
-    let updatedOverlays: ClipOverlays = { ...edits.overlays };
+    try {
+      let updatedOverlays: ClipOverlays = { ...edits.overlays };
 
-    // Upload voiceover recording if attached
-    if (edits.voiceoverLocalUri && !updatedOverlays.voiceoverPath) {
-      try {
-        const voPath = await uploadVoiceoverAudio(
-          id,
-          pickId,
-          clipToUpdate.id,
-          edits.voiceoverLocalUri,
-        );
-        if (voPath) {
-          updatedOverlays.voiceoverPath = voPath;
+      // Upload voiceover recording if attached
+      if (edits.voiceoverLocalUri && !updatedOverlays.voiceoverPath) {
+        try {
+          const voPath = await uploadVoiceoverAudio(
+            id,
+            pickId,
+            clipToUpdate.id,
+            edits.voiceoverLocalUri,
+          );
+          if (voPath) {
+            updatedOverlays.voiceoverPath = voPath;
+          }
+        } catch (err) {
+          console.warn('Could not upload voiceover audio immediately (will retry in queue):', err);
         }
-      } catch (err) {
-        console.warn('Could not upload voiceover audio:', err);
       }
+
+      await updateClipEdits(clipToUpdate.id, {
+        overlays: updatedOverlays,
+        musicTrackId: edits.musicTrackId,
+      });
+
+      setToastMessage('Moment updated.');
+    } catch (err) {
+      console.warn('[RecordScreen] Failed to save clip edits locally:', err);
+      setToastMessage('Moment updated locally.');
     }
-
-    await updateClipEdits(clipToUpdate.id, {
-      overlays: updatedOverlays,
-      musicTrackId: edits.musicTrackId,
-    });
-
-    setToastMessage('Moment updated.');
   };
 
   // ─── Post Vlog ───────────────────────────────────────────────────────────────

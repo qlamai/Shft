@@ -14,6 +14,8 @@ import * as Location from 'expo-location';
 import {
   useAudioRecorder,
   useAudioPlayer,
+  useAudioPlayerStatus,
+  setAudioModeAsync,
   RecordingPresets,
   requestRecordingPermissionsAsync,
 } from 'expo-audio';
@@ -24,6 +26,7 @@ import { AppText } from './AppText';
 import { ClipOverlayView } from './ClipOverlayView';
 import { Haptics } from '@/lib/haptics';
 import { getMusicTracks } from '@/lib/api';
+import { getOrCreateAmbientTrackUri } from '@/lib/ambientAudio';
 import { Colors, Spacing, Radii } from '@/theme';
 import type {
   ClipOverlays,
@@ -109,8 +112,50 @@ export function ClipEditModal({
     [tracks, selectedTrackId],
   );
 
-  const musicPlayer = useAudioPlayer(selectedTrack?.signedUrl ?? null);
+  // Resolve playable music URI (remote signed URL if present in storage, or cached procedural ambient WAV)
+  const [resolvedMusicUri, setResolvedMusicUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || !selectedTrackId) {
+      setResolvedMusicUri(null);
+      return;
+    }
+
+    let cancelled = false;
+    if (selectedTrack?.signedUrl) {
+      setResolvedMusicUri(selectedTrack.signedUrl);
+      return;
+    }
+
+    void getOrCreateAmbientTrackUri(selectedTrackId)
+      .then((uri) => {
+        if (!cancelled) {
+          setResolvedMusicUri(uri);
+        }
+      })
+      .catch((err) => {
+        console.warn('[ClipEditModal] Ambient audio generation failed:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, selectedTrackId, selectedTrack?.signedUrl]);
+
+  const musicPlayer = useAudioPlayer(resolvedMusicUri, { updateInterval: 200 });
+  const musicStatus = useAudioPlayerStatus(musicPlayer);
   const voPlayer = useAudioPlayer(voiceoverLocalUri ?? null);
+  const lastMusicSeekKeyRef = useRef<string | null>(null);
+
+  // Configure audio session so playback works cleanly in silent mode & mixes with video preview
+  useEffect(() => {
+    if (!visible) return;
+    void setAudioModeAsync({
+      playsInSilentMode: true,
+      allowsRecording: false,
+      interruptionMode: 'mixWithOthers',
+    }).catch(() => {});
+  }, [visible]);
 
   useEffect(() => {
     player.volume = isRecordingVo ? 0 : originalVolume;
@@ -124,27 +169,60 @@ export function ClipEditModal({
     }
   }, [visible, videoUri, player]);
 
-  // Preview attached music in edit screen when track/offset/volume changes
+  // Apply live music volume without interrupting or re-seeking playback
   useEffect(() => {
-    if (!visible || !selectedTrack?.signedUrl || isRecordingVo) {
-      musicPlayer.pause();
-      return;
-    }
     try {
+      musicPlayer.loop = true;
       musicPlayer.volume = musicVolume;
-      void musicPlayer.seekTo(musicStartSec);
-      musicPlayer.play();
     } catch {
-      // Ignore if track isn't uploaded to storage yet
+      // Ignore if player not initialized yet
     }
-    return () => {
+  }, [musicPlayer, musicVolume, resolvedMusicUri]);
+
+  // Preview attached music in edit screen once loaded, seeking when track or Start-At offset changes
+  useEffect(() => {
+    if (!visible || !resolvedMusicUri || isRecordingVo) {
       try {
         musicPlayer.pause();
       } catch {
-        // Ignore cleanup errors
+        // Ignore
       }
-    };
-  }, [visible, selectedTrack?.signedUrl, musicStartSec, musicVolume, isRecordingVo, musicPlayer]);
+      lastMusicSeekKeyRef.current = null;
+      return;
+    }
+
+    if (!musicStatus.isLoaded) return;
+
+    const targetKey = `${resolvedMusicUri}:${musicStartSec}`;
+    try {
+      musicPlayer.loop = true;
+      musicPlayer.volume = musicVolume;
+
+      if (lastMusicSeekKeyRef.current !== targetKey) {
+        lastMusicSeekKeyRef.current = targetKey;
+        const seekOffset =
+          musicStatus.duration > 0
+            ? Math.min(musicStartSec, Math.max(0, musicStatus.duration - 1))
+            : musicStartSec;
+        void musicPlayer.seekTo(seekOffset).catch(() => {});
+      }
+
+      if (!musicPlayer.playing) {
+        musicPlayer.play();
+      }
+    } catch {
+      // Ignore playback errors
+    }
+  }, [
+    visible,
+    resolvedMusicUri,
+    musicStartSec,
+    musicVolume,
+    isRecordingVo,
+    musicStatus.isLoaded,
+    musicStatus.duration,
+    musicPlayer,
+  ]);
 
   // Sync initial state when modal opens
   useEffect(() => {
@@ -158,6 +236,7 @@ export function ClipEditModal({
       setVoiceoverLocalUri(initialOverlays?.voiceoverUri || null);
       setSelectedItemId(null);
       setInputText('');
+      lastMusicSeekKeyRef.current = null;
 
       void getMusicTracks().then((fetched) => {
         if (fetched.length > 0) {
@@ -167,12 +246,18 @@ export function ClipEditModal({
     }
   }, [visible, initialOverlays, initialMusicTrackId]);
 
-  // Cleanup timer on unmount
+  // Cleanup timer & audio on unmount
   useEffect(() => {
     return () => {
       if (voTimerRef.current) clearInterval(voTimerRef.current);
+      try {
+        musicPlayer.pause();
+        voPlayer.pause();
+      } catch {
+        // Ignore
+      }
     };
-  }, []);
+  }, [musicPlayer, voPlayer]);
 
   const showStatus = useCallback((msg: string) => {
     setStatusMessage(msg);
@@ -192,6 +277,11 @@ export function ClipEditModal({
     try {
       await recorder.stop();
       setIsRecordingVo(false);
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        allowsRecording: false,
+        interruptionMode: 'mixWithOthers',
+      }).catch(() => {});
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
       if (recorder.uri) {
@@ -211,6 +301,11 @@ export function ClipEditModal({
         return;
       }
 
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        allowsRecording: true,
+        interruptionMode: 'mixWithOthers',
+      });
       await recorder.prepareToRecordAsync();
       recorder.record();
       setIsRecordingVo(true);
@@ -413,15 +508,32 @@ export function ClipEditModal({
     return steps.length > 0 ? steps : [0];
   }, [selectedTrack]);
 
+  const handleClose = useCallback(() => {
+    try {
+      musicPlayer.pause();
+      voPlayer.pause();
+    } catch {
+      // Ignore
+    }
+    onClose();
+  }, [musicPlayer, voPlayer, onClose]);
+
   // ─── Save & Export Edits ───────────────────────────────────────────────────
   const handleSave = () => {
-    musicPlayer.pause();
-    voPlayer.pause();
+    try {
+      musicPlayer.pause();
+      voPlayer.pause();
+    } catch {
+      // Ignore
+    }
+
+    const sameVoiceover =
+      Boolean(voiceoverLocalUri) && voiceoverLocalUri === initialOverlays?.voiceoverUri;
 
     const updatedOverlays: ClipOverlays = {
       filter,
       items,
-      voiceoverPath: voiceoverLocalUri ? initialOverlays?.voiceoverPath : null,
+      voiceoverPath: sameVoiceover ? initialOverlays?.voiceoverPath : null,
       voiceoverUri: voiceoverLocalUri,
       musicStartSec,
       musicVolume,
@@ -447,7 +559,7 @@ export function ClipEditModal({
   if (!visible || !videoUri) return null;
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" onRequestClose={handleClose}>
       <GestureHandlerRootView style={styles.container}>
         {/* ─── Video Preview with Overlays & Filter Swipe ──────────────────── */}
         <GestureDetector gesture={swipeFilterGesture}>
@@ -491,7 +603,7 @@ export function ClipEditModal({
 
             {/* Top Bar Overlay */}
             <SafeAreaView style={styles.topBar}>
-              <Pressable onPress={onClose} hitSlop={12} style={styles.navButton}>
+              <Pressable onPress={handleClose} hitSlop={12} style={styles.navButton}>
                 <AppText variant="body" color="secondary">
                   Cancel
                 </AppText>

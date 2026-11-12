@@ -14,7 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { VideoView, useVideoPlayer } from 'expo-video';
-import { useAudioPlayer } from 'expo-audio';
+import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -50,6 +50,7 @@ import { track } from '@/lib/analytics';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
 import { getSignedMediaUrl } from '@/lib/api';
+import { getOrCreateAmbientTrackUri } from '@/lib/ambientAudio';
 import type { ClipOverlays } from '@/types/creative';
 
 import { useMyProfile } from '@/hooks/useProfile';
@@ -272,12 +273,47 @@ export default function VlogScreen() {
 
   // ─── Synced Audio Players for Unstitched Playback (Voiceover + Music) ──────
   const [isHoldingPause, setIsHoldingPause] = useState(false);
+  const [fallbackMusicUri, setFallbackMusicUri] = useState<string | null>(null);
+
+  useEffect(() => {
+    void setAudioModeAsync({
+      playsInSilentMode: true,
+      allowsRecording: false,
+      interruptionMode: 'mixWithOthers',
+    }).catch(() => {});
+  }, []);
+
+  // Resolve local ambient track URI whenever an unstitched clip references a track without a remote file
+  const activeMusicTrackId = activeClip?.music_track_id ?? null;
+  const remoteMusicUrl = currentClipItem?.musicSignedUrl ?? null;
+
+  useEffect(() => {
+    if (hasStitched || isEnded || !activeMusicTrackId || remoteMusicUrl) {
+      setFallbackMusicUri(null);
+      return;
+    }
+
+    let cancelled = false;
+    void getOrCreateAmbientTrackUri(activeMusicTrackId)
+      .then((uri) => {
+        if (!cancelled) setFallbackMusicUri(uri);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasStitched, isEnded, activeMusicTrackId, remoteMusicUrl]);
 
   const voUrl = !hasStitched && !isEnded ? (currentClipItem?.voiceoverSignedUrl ?? null) : null;
-  const musicUrl = !hasStitched && !isEnded ? (currentClipItem?.musicSignedUrl ?? null) : null;
+  const musicUrl = !hasStitched && !isEnded ? (remoteMusicUrl ?? fallbackMusicUri) : null;
 
   const voPlayer = useAudioPlayer(voUrl);
-  const musicPlayer = useAudioPlayer(musicUrl);
+  const musicPlayer = useAudioPlayer(musicUrl, { updateInterval: 200 });
+  const voStatus = useAudioPlayerStatus(voPlayer);
+  const musicStatus = useAudioPlayerStatus(musicPlayer);
+  const lastVoKeyRef = useRef<string | null>(null);
+  const lastMusicKeyRef = useRef<string | null>(null);
 
   // Apply original clip audio volume in unstitched playback
   useEffect(() => {
@@ -292,7 +328,7 @@ export default function VlogScreen() {
     }
   }, [hasStitched, activeOverlays?.originalVolume, player]);
 
-  // Seek & start voiceover when clip changes
+  // Seek & start voiceover once loaded when clip changes
   useEffect(() => {
     if (!voUrl || hasStitched || isEnded) {
       try {
@@ -300,20 +336,27 @@ export default function VlogScreen() {
       } catch {
         // Ignore
       }
+      lastVoKeyRef.current = null;
       return;
     }
+    if (!voStatus.isLoaded) return;
+
+    const key = `${currentClipIndex}:${voUrl}`;
     try {
       voPlayer.volume = 1.0;
-      void voPlayer.seekTo(0);
-      if (!isHoldingPause) {
+      if (lastVoKeyRef.current !== key) {
+        lastVoKeyRef.current = key;
+        void voPlayer.seekTo(0).catch(() => {});
+      }
+      if (!isHoldingPause && !voPlayer.playing) {
         voPlayer.play();
       }
     } catch {
       // Ignore
     }
-  }, [voUrl, currentClipIndex, hasStitched, isEnded, voPlayer]);
+  }, [voUrl, voStatus.isLoaded, currentClipIndex, hasStitched, isEnded, isHoldingPause, voPlayer]);
 
-  // Seek & start music track when clip changes
+  // Seek & start music track once loaded when clip changes
   useEffect(() => {
     if (!musicUrl || hasStitched || isEnded) {
       try {
@@ -321,12 +364,25 @@ export default function VlogScreen() {
       } catch {
         // Ignore
       }
+      lastMusicKeyRef.current = null;
       return;
     }
+    if (!musicStatus.isLoaded) return;
+
+    const musicStartSec = activeOverlays?.musicStartSec ?? 0;
+    const key = `${currentClipIndex}:${musicUrl}:${musicStartSec}`;
     try {
+      musicPlayer.loop = true;
       musicPlayer.volume = activeOverlays?.musicVolume ?? 0.5;
-      void musicPlayer.seekTo(activeOverlays?.musicStartSec ?? 0);
-      if (!isHoldingPause) {
+      if (lastMusicKeyRef.current !== key) {
+        lastMusicKeyRef.current = key;
+        const seekOffset =
+          musicStatus.duration > 0
+            ? Math.min(musicStartSec, Math.max(0, musicStatus.duration - 1))
+            : musicStartSec;
+        void musicPlayer.seekTo(seekOffset).catch(() => {});
+      }
+      if (!isHoldingPause && !musicPlayer.playing) {
         musicPlayer.play();
       }
     } catch {
@@ -334,9 +390,12 @@ export default function VlogScreen() {
     }
   }, [
     musicUrl,
+    musicStatus.isLoaded,
+    musicStatus.duration,
     currentClipIndex,
     hasStitched,
     isEnded,
+    isHoldingPause,
     activeOverlays?.musicVolume,
     activeOverlays?.musicStartSec,
     musicPlayer,
@@ -353,13 +412,23 @@ export default function VlogScreen() {
       }
     } else {
       try {
-        if (voUrl) voPlayer.play();
-        if (musicUrl) musicPlayer.play();
+        if (voUrl && voStatus.isLoaded && !voPlayer.playing) voPlayer.play();
+        if (musicUrl && musicStatus.isLoaded && !musicPlayer.playing) musicPlayer.play();
       } catch {
         // Ignore
       }
     }
-  }, [isHoldingPause, isEnded, hasStitched, voUrl, musicUrl, voPlayer, musicPlayer]);
+  }, [
+    isHoldingPause,
+    isEnded,
+    hasStitched,
+    voUrl,
+    musicUrl,
+    voStatus.isLoaded,
+    musicStatus.isLoaded,
+    voPlayer,
+    musicPlayer,
+  ]);
 
   // ─── Controls Visibility & Inactivity Timer ────────────────────────────────
   const controlsOpacity = useSharedValue(1);
@@ -435,12 +504,17 @@ export default function VlogScreen() {
       setCurrentProgress(0);
       player.play();
       try {
-        if (voUrl) {
-          void voPlayer.seekTo(0);
+        if (voUrl && voStatus.isLoaded) {
+          void voPlayer.seekTo(0).catch(() => {});
           voPlayer.play();
         }
-        if (musicUrl) {
-          void musicPlayer.seekTo(activeOverlays?.musicStartSec ?? 0);
+        if (musicUrl && musicStatus.isLoaded) {
+          const offset = activeOverlays?.musicStartSec ?? 0;
+          const clampedOffset =
+            musicStatus.duration > 0
+              ? Math.min(offset, Math.max(0, musicStatus.duration - 1))
+              : offset;
+          void musicPlayer.seekTo(clampedOffset).catch(() => {});
           musicPlayer.play();
         }
       } catch {
@@ -451,9 +525,11 @@ export default function VlogScreen() {
       setCurrentProgress(0);
       startControlsTimer();
     }
-  }, [hasStitched, clipSegments, currentClipIndex, player, startControlsTimer, voUrl, musicUrl, voPlayer, musicPlayer, activeOverlays?.musicStartSec]);
+  }, [hasStitched, clipSegments, currentClipIndex, player, startControlsTimer, voUrl, musicUrl, voStatus.isLoaded, musicStatus.isLoaded, musicStatus.duration, voPlayer, musicPlayer, activeOverlays?.musicStartSec]);
 
   const handleRestartVlog = useCallback(async () => {
+    lastVoKeyRef.current = null;
+    lastMusicKeyRef.current = null;
     setCurrentClipIndex(0);
     setCurrentProgress(0);
     setIsEnded(false);

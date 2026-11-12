@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { supabase, VideoJob, VlogRecord, ClipRecord } from './supabase';
 import { config } from './config';
+import { writeAmbientWav } from './ambientAudio';
 import {
   hasAudioStream,
   getVideoDuration,
@@ -154,7 +155,7 @@ export async function processJob(job: VideoJob): Promise<void> {
         }
       }
 
-      // Download music track if present
+      // Download music track if present, or synthesize ambient fallback if not uploaded yet
       let localMusicPath: string | null = null;
       if (clip.music_track_id) {
         try {
@@ -164,20 +165,25 @@ export async function processJob(job: VideoJob): Promise<void> {
             .eq('id', clip.music_track_id)
             .maybeSingle();
 
-          if (track?.storage_path) {
-            const musicLocalFile = path.join(tempDir, `music_${i}.mp3`);
-            const { data: mBlob, error: mErr } = await supabase.storage
-              .from('clips')
-              .download(track.storage_path);
+          const storagePath = track?.storage_path ?? `music/${clip.music_track_id.replace(/^track_/, '')}.mp3`;
+          const musicLocalFile = path.join(tempDir, `music_${i}.mp3`);
+          const { data: mBlob, error: mErr } = await supabase.storage
+            .from('clips')
+            .download(storagePath);
 
-            if (!mErr && mBlob) {
-              const mBuf = Buffer.from(await mBlob.arrayBuffer());
-              await fs.promises.writeFile(musicLocalFile, mBuf);
-              localMusicPath = musicLocalFile;
-            }
+          if (!mErr && mBlob) {
+            const mBuf = Buffer.from(await mBlob.arrayBuffer());
+            await fs.promises.writeFile(musicLocalFile, mBuf);
+            localMusicPath = musicLocalFile;
           }
         } catch (mErr) {
-          console.warn(`[Worker] Could not download music for clip ${i}:`, mErr);
+          console.warn(`[Worker] Could not download music for clip ${i}, using procedural ambient track:`, mErr);
+        }
+
+        if (!localMusicPath) {
+          const musicWavFile = path.join(tempDir, `music_${i}.wav`);
+          await writeAmbientWav(clip.music_track_id, musicWavFile);
+          localMusicPath = musicWavFile;
         }
       }
 

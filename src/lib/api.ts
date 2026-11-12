@@ -750,30 +750,38 @@ export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
     }
   });
 
-  // Resolve music track storage paths if any clips use music
+  // Resolve music track storage paths only if files actually exist in clips/music bucket folder
   const trackIds = Array.from(
     new Set(clips.map((c) => c.music_track_id).filter((id): id is string => Boolean(id))),
   );
   const musicPathByTrackId = new Map<string, string>();
   if (trackIds.length > 0) {
-    DEFAULT_MUSIC_TRACKS.forEach((t) => musicPathByTrackId.set(t.id, t.storage_path));
     try {
-      const { data: trackRows } = await supabase
-        .from('music_tracks')
-        .select('id, storage_path')
-        .in('id', trackIds);
-      trackRows?.forEach((row) => {
-        if (row.id && row.storage_path) {
-          musicPathByTrackId.set(row.id, row.storage_path);
-        }
-      });
+      const { data: musicFiles } = await supabase.storage.from('clips').list('music');
+      const existingFileNames = new Set((musicFiles ?? []).map((f) => `music/${f.name}`));
+      if (existingFileNames.size > 0) {
+        DEFAULT_MUSIC_TRACKS.forEach((t) => {
+          if (existingFileNames.has(t.storage_path)) {
+            musicPathByTrackId.set(t.id, t.storage_path);
+          }
+        });
+        const { data: trackRows } = await supabase
+          .from('music_tracks')
+          .select('id, storage_path')
+          .in('id', trackIds);
+        trackRows?.forEach((row) => {
+          if (row.id && row.storage_path && existingFileNames.has(row.storage_path)) {
+            musicPathByTrackId.set(row.id, row.storage_path);
+          }
+        });
+        trackIds.forEach((id) => {
+          const p = musicPathByTrackId.get(id);
+          if (p) allPaths.push(p);
+        });
+      }
     } catch {
-      // Fallback to default tracks map
+      // Fallback to local ambient synthesizer in player if storage list fails
     }
-    trackIds.forEach((id) => {
-      const p = musicPathByTrackId.get(id);
-      if (p) allPaths.push(p);
-    });
   }
 
   const { data, error } = await supabase.storage
@@ -818,6 +826,7 @@ export async function addClipRow(params: {
   storagePath: string;
   durationSec?: number;
   position: number;
+  recordedAt?: string;
   source?: 'camera' | 'gallery';
   overlays?: ClipOverlays | null;
   musicTrackId?: string | null;
@@ -825,23 +834,65 @@ export async function addClipRow(params: {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) raise('Not signed in.');
 
+  // First try inserting with all Stage 2 creative columns
+  const stage2Payload = {
+    pick_id: params.pickId,
+    user_id: user.id,
+    storage_path: params.storagePath,
+    duration_sec: params.durationSec ?? null,
+    position: params.position,
+    ...(params.recordedAt ? { recorded_at: params.recordedAt } : {}),
+    source: params.source ?? 'camera',
+    overlays: (params.overlays ?? { filter: 'natural', items: [] }) as unknown as Json,
+    music_track_id: params.musicTrackId ?? null,
+  };
+
   const { data, error } = await supabase
     .from('clips')
-    .insert({
-      pick_id: params.pickId,
-      user_id: user.id,
-      storage_path: params.storagePath,
-      duration_sec: params.durationSec ?? null,
-      position: params.position,
-      source: params.source ?? 'camera',
-      overlays: (params.overlays ?? null) as any,
-      music_track_id: params.musicTrackId ?? null,
-    })
+    .insert(stage2Payload)
     .select()
     .single();
 
-  if (error) raise(error.message);
-  return data;
+  if (!error && data) {
+    return data;
+  }
+
+  console.warn(
+    '[addClipRow] Stage 2 insert error, checking existing row / falling back to Stage 1 columns:',
+    error?.code,
+    error?.message,
+  );
+
+  // Check if clip row was already created on a previous attempt
+  const { data: existingRow } = await supabase
+    .from('clips')
+    .select('*')
+    .eq('pick_id', params.pickId)
+    .eq('storage_path', params.storagePath)
+    .maybeSingle();
+
+  if (existingRow) {
+    return existingRow;
+  }
+
+  // Fallback to core Stage 1 columns so upload never blocks on Stage 2 schema/cache mismatches (e.g. PGRST204)
+  const stage1Payload = {
+    pick_id: params.pickId,
+    user_id: user.id,
+    storage_path: params.storagePath,
+    duration_sec: params.durationSec ?? null,
+    position: params.position,
+    ...(params.recordedAt ? { recorded_at: params.recordedAt } : {}),
+  };
+
+  const { data: fallbackData, error: fallbackError } = await supabase
+    .from('clips')
+    .insert(stage1Payload)
+    .select()
+    .single();
+
+  if (fallbackError) raise(fallbackError.message);
+  return fallbackData;
 }
 
 export async function updateClipEdits(
@@ -899,11 +950,17 @@ export async function getMusicTracks(): Promise<MusicTrack[]> {
     // Fall back to default tracks
   }
 
-  // Sign available music storage paths
+  // Only sign remote music URLs for files that actually exist in storage;
+  // tracks without remote MP3s automatically use the on-device ambient synth in ClipEditModal & VlogScreen.
   try {
-    const paths = tracks.map((t) => t.storage_path).filter(Boolean);
-    if (paths.length > 0) {
-      const { data } = await supabase.storage.from('clips').createSignedUrls(paths, 3600);
+    const { data: musicFiles } = await supabase.storage.from('clips').list('music');
+    const existingNames = new Set((musicFiles ?? []).map((f) => `music/${f.name}`));
+    const validPaths = tracks
+      .map((t) => t.storage_path)
+      .filter((p) => Boolean(p) && existingNames.has(p));
+
+    if (validPaths.length > 0) {
+      const { data } = await supabase.storage.from('clips').createSignedUrls(validPaths, 3600);
       if (data) {
         const map = new Map<string, string>();
         data.forEach((item) => {
@@ -912,11 +969,14 @@ export async function getMusicTracks(): Promise<MusicTrack[]> {
         tracks = tracks.map((t) => ({
           ...t,
           signedUrl: map.get(t.storage_path),
+          duration_sec: map.get(t.storage_path) ? t.duration_sec : 75,
         }));
       }
+    } else {
+      tracks = tracks.map((t) => ({ ...t, signedUrl: undefined, duration_sec: 75 }));
     }
   } catch {
-    // Gracefully ignore missing files in storage
+    tracks = tracks.map((t) => ({ ...t, signedUrl: undefined, duration_sec: 75 }));
   }
 
   return tracks;
@@ -947,7 +1007,13 @@ export async function uploadVoiceoverAudio(
     },
   });
 
-  if (result.status < 200 || result.status >= 300) {
+  const bodyLower = (result.body || '').toLowerCase();
+  const isDuplicate =
+    result.status === 409 ||
+    bodyLower.includes('already exists') ||
+    bodyLower.includes('duplicate');
+
+  if (!isDuplicate && (result.status < 200 || result.status >= 300)) {
     raise(`Voiceover upload failed (${result.status}): ${result.body}`);
   }
   return storagePath;

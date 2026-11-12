@@ -3,7 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
-import { addClipRow, updateClipEdits as apiUpdateClipEdits } from '@/lib/api';
+import { addClipRow, updateClipEdits as apiUpdateClipEdits, uploadVoiceoverAudio } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import type { ClipOverlays } from '@/types/creative';
 
@@ -106,6 +106,17 @@ async function uploadFileNative(
 
   try {
     const result = await Promise.race([uploadTask.uploadAsync(), timeoutPromise]);
+    const bodyLower = (result?.body || '').toLowerCase();
+    const isDuplicate =
+      result?.status === 409 ||
+      bodyLower.includes('already exists') ||
+      bodyLower.includes('duplicate');
+
+    if (isDuplicate) {
+      console.log('[Upload] File already exists in storage, treated as success:', storagePath);
+      return;
+    }
+
     if (!result || result.status < 200 || result.status >= 300) {
       throw new Error(
         `Storage upload failed (${result?.status ?? 'unknown'}): ${result?.body ?? ''}`,
@@ -408,19 +419,67 @@ export const useUploadStore = create<UploadStoreState>()(
                 ),
               }));
 
+              // Grab latest edits made while video/thumb were uploading
+              let latestClip = get().queue.find((c) => c.id === clip.id) ?? clip;
+
+              // Upload pending local voiceover audio before creating/updating DB row if needed
+              if (latestClip.overlays?.voiceoverUri && !latestClip.overlays.voiceoverPath) {
+                try {
+                  const voInfo = await LegacyFileSystem.getInfoAsync(latestClip.overlays.voiceoverUri);
+                  if (voInfo.exists) {
+                    const voPath = await uploadVoiceoverAudio(
+                      latestClip.groupId,
+                      latestClip.pickId,
+                      latestClip.id,
+                      latestClip.overlays.voiceoverUri,
+                    );
+                    const updatedOv: ClipOverlays = {
+                      ...latestClip.overlays,
+                      voiceoverPath: voPath,
+                    };
+                    latestClip = { ...latestClip, overlays: updatedOv };
+                    set((state) => ({
+                      queue: state.queue.map((c) =>
+                        c.id === clip.id ? { ...c, overlays: updatedOv } : c,
+                      ),
+                    }));
+                  }
+                } catch (voErr) {
+                  console.warn('[Upload] Voiceover upload warning (non-fatal):', voErr);
+                }
+              }
+
               // 4. Insert row into database
               console.log('[Upload 3/3] Inserting clip row in Postgres...');
               const inserted = await addClipRow({
-                pickId: clip.pickId,
-                storagePath: clip.storagePath,
-                durationSec: clip.durationSec,
-                position: clip.position,
-                source: clip.source ?? 'camera',
-                overlays: clip.overlays,
-                musicTrackId: clip.musicTrackId,
+                pickId: latestClip.pickId,
+                storagePath: latestClip.storagePath,
+                durationSec: latestClip.durationSec,
+                position: latestClip.position,
+                recordedAt: latestClip.recordedAt,
+                source: latestClip.source ?? 'camera',
+                overlays: latestClip.overlays,
+                musicTrackId: latestClip.musicTrackId,
               });
 
               console.log('[Upload 3/3] Clip row inserted!', inserted.id);
+
+              // Check if user edited overlays/music while DB insert was in flight
+              const postInsertClip = get().queue.find((c) => c.id === clip.id);
+              if (
+                postInsertClip &&
+                (postInsertClip.overlays !== latestClip.overlays ||
+                  postInsertClip.musicTrackId !== latestClip.musicTrackId)
+              ) {
+                try {
+                  await apiUpdateClipEdits(inserted.id, {
+                    overlays: postInsertClip.overlays ?? undefined,
+                    musicTrackId: postInsertClip.musicTrackId,
+                  });
+                } catch (syncErr) {
+                  console.warn('[Upload] Post-insert edit sync warning:', syncErr);
+                }
+              }
 
               // Mark as synced!
               set((state) => ({
@@ -436,7 +495,7 @@ export const useUploadStore = create<UploadStoreState>()(
                 ),
               }));
             } catch (err) {
-              console.warn('[Upload Retry]', err);
+              console.error('[Upload Failed Step]:', err);
               const nextRetry = clip.retryCount + 1;
               void track('clip_upload_failed', { pickId: clip.pickId, retryCount: nextRetry });
               const delay =

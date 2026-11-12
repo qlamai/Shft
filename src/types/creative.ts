@@ -44,7 +44,7 @@ export const DEFAULT_MUSIC_TRACKS: MusicTrack[] = [
     artist: 'beatsbychill',
     license: 'Creative Commons CC0 1.0 Universal (Public Domain)',
     storage_path: 'music/golden_hour.mp3',
-    duration_sec: 120,
+    duration_sec: 75,
     mood: 'Warm Lo-Fi',
   },
   {
@@ -53,7 +53,7 @@ export const DEFAULT_MUSIC_TRACKS: MusicTrack[] = [
     artist: 'Solar Drift',
     license: 'Creative Commons CC-BY 4.0 (Royalty-Free)',
     storage_path: 'music/dawn_reverie.mp3',
-    duration_sec: 135,
+    duration_sec: 75,
     mood: 'Ambient Calm',
   },
   {
@@ -62,7 +62,7 @@ export const DEFAULT_MUSIC_TRACKS: MusicTrack[] = [
     artist: 'Lofi Coffee',
     license: 'Creative Commons CC-BY 4.0 (Royalty-Free)',
     storage_path: 'music/coffee_tape.mp3',
-    duration_sec: 110,
+    duration_sec: 75,
     mood: 'Cozy Beats',
   },
   {
@@ -71,7 +71,7 @@ export const DEFAULT_MUSIC_TRACKS: MusicTrack[] = [
     artist: 'Urban Drift',
     license: 'Creative Commons CC0 1.0 Universal (Public Domain)',
     storage_path: 'music/urban_drift.mp3',
-    duration_sec: 140,
+    duration_sec: 75,
     mood: 'Minimal Night',
   },
 ];
