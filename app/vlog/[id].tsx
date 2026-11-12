@@ -49,7 +49,12 @@ import { Haptics } from '@/lib/haptics';
 import { track } from '@/lib/analytics';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
-import { getSignedMediaUrl, type ReplyWithProfile } from '@/lib/api';
+import {
+  getSignedMediaUrl,
+  getVlogSubtitlesCues,
+  type ReplyWithProfile,
+  type SubtitleCue,
+} from '@/lib/api';
 import { getOrCreateAmbientTrackUri } from '@/lib/ambientAudio';
 import { ReplyCaptureModal, ReplyViewerModal } from '@/components/ReplyCaptureModal';
 import type { ClipOverlays } from '@/types/creative';
@@ -147,14 +152,22 @@ export default function VlogScreen() {
   // Stitched video state & signed URLs
   const [signedStitchedUrl, setSignedStitchedUrl] = useState<string | null>(null);
   const [vlogCoverUrl, setVlogCoverUrl] = useState<string | null>(null);
+  const [ccEnabled, setCcEnabled] = useState(false);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [elapsedPlaybackSec, setElapsedPlaybackSec] = useState(0);
+
+  const preferredStitchedPath =
+    vlog?.use_magic_cut && vlog?.magic_cut_path
+      ? vlog.magic_cut_path
+      : vlog?.stitched_path ?? null;
 
   useEffect(() => {
-    if (!vlog?.stitched_path) {
+    if (!preferredStitchedPath) {
       setSignedStitchedUrl(null);
       return;
     }
     let isMounted = true;
-    void getSignedMediaUrl(vlog.stitched_path)
+    void getSignedMediaUrl(preferredStitchedPath)
       .then((url) => {
         if (isMounted) setSignedStitchedUrl(url);
       })
@@ -163,7 +176,20 @@ export default function VlogScreen() {
     return () => {
       isMounted = false;
     };
-  }, [vlog?.stitched_path]);
+  }, [preferredStitchedPath]);
+
+  useEffect(() => {
+    if (!vlog) return;
+    let isMounted = true;
+    void getVlogSubtitlesCues(vlog, clips ?? [])
+      .then((cues) => {
+        if (isMounted) setSubtitleCues(cues);
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [vlog, clips]);
 
   useEffect(() => {
     if (!vlog?.cover_path) {
@@ -651,6 +677,7 @@ export default function VlogScreen() {
         const dur = player.duration;
 
         if (hasStitched && clipSegments.length > 0) {
+          setElapsedPlaybackSec(cur);
           let activeIdx = 0;
           for (let i = 0; i < clipSegments.length; i++) {
             if (cur >= clipSegments[i].startTime - 0.05) {
@@ -671,12 +698,21 @@ export default function VlogScreen() {
             void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipSegments.length });
           }
         } else if (clipList.length > 0) {
+          const priorDuration = clipSegments[currentClipIndex]?.startTime ?? 0;
+          setElapsedPlaybackSec(priorDuration + cur);
+
+          const clipEndTrim =
+            vlog?.use_magic_cut && activeClip?.trim_end_sec
+              ? Number(activeClip.trim_end_sec)
+              : null;
+
           if (dur > 0) {
-            const frac = Math.min(Math.max(cur / dur, 0), 1);
+            const effectiveEnd = clipEndTrim && clipEndTrim > 0 ? Math.min(dur, clipEndTrim) : dur;
+            const frac = Math.min(Math.max(cur / effectiveEnd, 0), 1);
             setCurrentProgress(frac);
 
-            // Auto-advance when clip finishes
-            if (cur >= dur - 0.15 && dur > 0.5) {
+            // Auto-advance when clip (or magic cut window) finishes
+            if (cur >= effectiveEnd - 0.15 && effectiveEnd > 0.5) {
               goToNextClip();
             }
           }
@@ -1035,6 +1071,14 @@ export default function VlogScreen() {
   const authorName = vlog.profiles?.name ?? 'Friend';
   const authorAvatar = vlog.profiles?.avatar_url;
 
+  const activeSubtitleText = useMemo(() => {
+    if (!ccEnabled || subtitleCues.length === 0) return '';
+    const match = subtitleCues.find(
+      (cue) => elapsedPlaybackSec >= cue.startSec && elapsedPlaybackSec <= cue.endSec,
+    );
+    return match?.text ?? '';
+  }, [ccEnabled, subtitleCues, elapsedPlaybackSec]);
+
   return (
     <GestureHandlerRootView style={styles.root}>
       {/* ─── FULL-SCREEN VIDEO PLAYER & BUFFERING BACKDROP ────────────────── */}
@@ -1129,8 +1173,30 @@ export default function VlogScreen() {
                   </View>
                 </View>
 
-                {/* Right Header: "Seen by" + Share (for author) / "…" (for viewer) + Close */}
+                {/* Right Header: CC + "Seen by" + Share (for author) / "…" (for viewer) + Close */}
                 <View style={styles.headerRight}>
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setCcEnabled((prev) => !prev);
+                    }}
+                    accessibilityLabel="Toggle subtitles"
+                    style={[
+                      styles.ccBadge,
+                      ccEnabled && styles.ccBadgeActive,
+                    ]}
+                  >
+                    <AppText
+                      variant="caption"
+                      style={[
+                        styles.ccText,
+                        ccEnabled && styles.ccTextActive,
+                      ]}
+                    >
+                      CC
+                    </AppText>
+                  </Pressable>
+
                   {isMe ? (
                     <>
                       <Pressable
@@ -1163,8 +1229,15 @@ export default function VlogScreen() {
               </View>
             </Animated.View>
 
-            {/* Lower Third: Plain White Caption */}
+            {/* Lower Third: Synchronized Subtitles + Plain White Caption */}
             <Animated.View style={[styles.captionSection, animatedControlsStyle]}>
+              {ccEnabled && activeSubtitleText ? (
+                <View style={styles.subtitlePill}>
+                  <AppText variant="subhead" style={styles.subtitleText}>
+                    {activeSubtitleText}
+                  </AppText>
+                </View>
+              ) : null}
               {vlog.caption ? (
                 <AppText variant="body" style={styles.captionText}>
                   {vlog.caption}
@@ -1823,5 +1896,38 @@ const styles = StyleSheet.create({
   mentionChipText: {
     color: Colors.textPrimary,
     fontWeight: '600',
+  },
+  ccBadge: {
+    paddingHorizontal: Spacing.s,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+  },
+  ccBadgeActive: {
+    backgroundColor: Colors.textPrimary,
+    borderColor: Colors.textPrimary,
+  },
+  ccText: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  ccTextActive: {
+    color: Colors.black,
+  },
+  subtitlePill: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    borderRadius: 8,
+    paddingHorizontal: Spacing.m,
+    paddingVertical: Spacing.xs,
+    marginBottom: Spacing.s,
+  },
+  subtitleText: {
+    color: Colors.textPrimary,
+    lineHeight: 20,
   },
 });

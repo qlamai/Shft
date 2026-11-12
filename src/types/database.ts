@@ -67,6 +67,7 @@ export type Database = {
       }
       clips: {
         Row: {
+          captions_json: Json | null
           created_at: string
           duration_sec: number | null
           id: string
@@ -77,9 +78,12 @@ export type Database = {
           recorded_at: string
           source: 'camera' | 'gallery'
           storage_path: string
+          trim_end_sec: number | null
+          trim_start_sec: number | null
           user_id: string
         }
         Insert: {
+          captions_json?: Json | null
           created_at?: string
           duration_sec?: number | null
           id?: string
@@ -90,9 +94,12 @@ export type Database = {
           recorded_at?: string
           source?: 'camera' | 'gallery'
           storage_path: string
+          trim_end_sec?: number | null
+          trim_start_sec?: number | null
           user_id: string
         }
         Update: {
+          captions_json?: Json | null
           created_at?: string
           duration_sec?: number | null
           id?: string
@@ -103,6 +110,8 @@ export type Database = {
           recorded_at?: string
           source?: 'camera' | 'gallery'
           storage_path?: string
+          trim_end_sec?: number | null
+          trim_start_sec?: number | null
           user_id?: string
         }
         Relationships: [
@@ -295,6 +304,59 @@ export type Database = {
           },
         ]
       }
+      group_recaps: {
+        Row: {
+          created_at: string
+          days_filmed: number
+          group_id: string
+          id: string
+          kind: 'weekly' | 'yearly' | 'on_this_day'
+          moments_count: number
+          most_watched_label: string | null
+          most_watched_vlog_id: string | null
+          period_label: string
+          reactions_count: number
+          total_days: number
+          video_path: string | null
+        }
+        Insert: {
+          created_at?: string
+          days_filmed?: number
+          group_id: string
+          id?: string
+          kind: 'weekly' | 'yearly' | 'on_this_day'
+          moments_count?: number
+          most_watched_label?: string | null
+          most_watched_vlog_id?: string | null
+          period_label: string
+          reactions_count?: number
+          total_days?: number
+          video_path?: string | null
+        }
+        Update: {
+          created_at?: string
+          days_filmed?: number
+          group_id?: string
+          id?: string
+          kind?: 'weekly' | 'yearly' | 'on_this_day'
+          moments_count?: number
+          most_watched_label?: string | null
+          most_watched_vlog_id?: string | null
+          period_label?: string
+          reactions_count?: number
+          total_days?: number
+          video_path?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_recaps_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       group_streaks: {
         Row: {
           best: number
@@ -332,6 +394,7 @@ export type Database = {
       }
       groups: {
         Row: {
+          ai_features_enabled: boolean
           clip_seconds: number
           color: string
           created_at: string
@@ -350,6 +413,7 @@ export type Database = {
           timezone: string
         }
         Insert: {
+          ai_features_enabled?: boolean
           clip_seconds?: number
           color?: string
           created_at?: string
@@ -368,6 +432,7 @@ export type Database = {
           timezone?: string
         }
         Update: {
+          ai_features_enabled?: boolean
           clip_seconds?: number
           color?: string
           created_at?: string
@@ -788,9 +853,13 @@ export type Database = {
           duration_sec: number | null
           group_id: string
           id: string
+          magic_cut_path: string | null
           pick_id: string
           posted_at: string
           stitched_path: string | null
+          subtitles_path: string | null
+          subtitles_vtt: string | null
+          use_magic_cut: boolean
           user_id: string
         }
         Insert: {
@@ -799,9 +868,13 @@ export type Database = {
           duration_sec?: number | null
           group_id: string
           id?: string
+          magic_cut_path?: string | null
           pick_id: string
           posted_at?: string
           stitched_path?: string | null
+          subtitles_path?: string | null
+          subtitles_vtt?: string | null
+          use_magic_cut?: boolean
           user_id: string
         }
         Update: {
@@ -810,9 +883,13 @@ export type Database = {
           duration_sec?: number | null
           group_id?: string
           id?: string
+          magic_cut_path?: string | null
           pick_id?: string
           posted_at?: string
           stitched_path?: string | null
+          subtitles_path?: string | null
+          subtitles_vtt?: string | null
+          use_magic_cut?: boolean
           user_id?: string
         }
         Relationships: [
@@ -848,6 +925,7 @@ export type Database = {
       create_group: {
         Args: { p_color?: string; p_emoji?: string; p_name: string }
         Returns: {
+          ai_features_enabled: boolean
           clip_seconds: number
           color: string
           created_at: string

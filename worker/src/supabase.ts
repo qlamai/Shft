@@ -23,6 +23,10 @@ export interface VlogRecord {
   stitched_path: string | null;
   cover_path: string | null;
   duration_sec: number | null;
+  subtitles_path?: string | null;
+  magic_cut_path?: string | null;
+  use_magic_cut?: boolean;
+  subtitles_vtt?: string | null;
 }
 
 export interface OverlayItem {
@@ -57,6 +61,22 @@ export interface ClipRecord {
   overlays?: ClipOverlays | null;
   source?: 'camera' | 'gallery' | null;
   music_track_id?: string | null;
+  trim_start_sec?: number | null;
+  trim_end_sec?: number | null;
+}
+
+export interface GroupRecapRecord {
+  id: string;
+  group_id: string;
+  kind: 'weekly' | 'yearly' | 'on_this_day';
+  period_label: string;
+  days_filmed: number;
+  total_days: number;
+  moments_count: number;
+  reactions_count: number;
+  most_watched_vlog_id: string | null;
+  most_watched_label: string | null;
+  video_path: string | null;
 }
 
 export interface MusicTrackRecord {

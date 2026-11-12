@@ -31,6 +31,10 @@ const LEGAL_DOCS: Record<
         body: 'We use your data exclusively to authenticate your account, run the daily 9:00 AM server pick, securely stream clips to verified group members, and enforce safety policies. We never sell your personal data or run third-party advertising SDKs.',
       },
       {
+        heading: '3A. Optional AI Features',
+        body: 'Group owners can disable AI features anytime in Group Settings. When enabled, Magic Cut, subtitles (Hindi/English/Hinglish), Weekly Recaps, and personalised prompts (using captions and prompt history only, never video frames) process data ephemerally and are never used to train external AI models.',
+      },
+      {
         heading: '4. Storage and Security',
         body: 'All data is stored in Supabase with strict Row Level Security (RLS). Daily video clips are stored in private cloud storage accessible only via time-limited signed URLs generated for verified members of your group.',
       },

@@ -11,6 +11,8 @@ export interface WorkerConfig {
   ffmpegPath: string;
   ffprobePath: string;
   assetsDir: string;
+  geminiApiKey: string;
+  openaiApiKey: string;
 }
 
 const supabaseUrl = process.env.SUPABASE_URL || '';
@@ -32,5 +34,7 @@ export const config: WorkerConfig = {
   ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
   ffprobePath: process.env.FFPROBE_PATH || 'ffprobe',
   assetsDir: path.resolve(__dirname, '../assets'),
+  geminiApiKey: process.env.GEMINI_API_KEY || '',
+  openaiApiKey: process.env.OPENAI_API_KEY || '',
 };
 

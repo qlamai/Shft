@@ -11,7 +11,14 @@ import {
   normalizeClip,
   concatClips,
   createShareVideo,
+  extractAudioForSpeech,
 } from './ffmpeg';
+import {
+  generateSubtitlesVtt,
+  processAutoEditJob,
+  processSubtitlesJob,
+  processRecapJob,
+} from './ai';
 
 /**
  * Atomically claims one queued stitch job from video_jobs.
@@ -19,11 +26,11 @@ import {
  * so multiple workers will never claim or process the same job.
  */
 export async function claimNextJob(): Promise<VideoJob | null> {
-  // 1. Fetch the oldest queued stitch job
+  // 1. Fetch the oldest queued job (stitch, autoedit, subtitles, or recap)
   const { data: candidate, error: fetchErr } = await supabase
     .from('video_jobs')
     .select('*')
-    .eq('type', 'stitch')
+    .in('type', ['stitch', 'autoedit', 'subtitles', 'recap'])
     .eq('status', 'queued')
     .order('created_at', { ascending: true })
     .limit(1)
@@ -68,12 +75,36 @@ export async function claimNextJob(): Promise<VideoJob | null> {
  */
 export async function processJob(job: VideoJob): Promise<void> {
   const startTime = Date.now();
-  console.log(`[Worker] Starting stitch job ${job.id} for vlog ${job.vlog_id}...`);
+  console.log(`[Worker] Starting ${job.type} job ${job.id}...`);
 
-  const tempDir = path.join(os.tmpdir(), `shft-stitch-${job.id}`);
+  const tempDir = path.join(os.tmpdir(), `shft-${job.type}-${job.id}`);
   await fs.promises.mkdir(tempDir, { recursive: true });
 
   try {
+    if (job.type !== 'stitch') {
+      let outputPath = '';
+      if (job.type === 'autoedit') {
+        outputPath = await processAutoEditJob(job, tempDir);
+      } else if (job.type === 'subtitles') {
+        outputPath = await processSubtitlesJob(job, tempDir);
+      } else if (job.type === 'recap') {
+        outputPath = await processRecapJob(job, tempDir);
+      }
+
+      await supabase
+        .from('video_jobs')
+        .update({
+          status: 'done',
+          output_path: outputPath,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', job.id);
+
+      const elapsed = Math.round((Date.now() - startTime) / 1000);
+      console.log(`[Worker] Completed ${job.type} job ${job.id} in ${elapsed}s.`);
+      return;
+    }
+
     // 1. Fetch vlog details
     const { data: vlog, error: vlogErr } = await supabase
       .from('vlogs')
@@ -191,6 +222,7 @@ export async function processJob(job: VideoJob): Promise<void> {
         `[Worker] Normalizing clip ${i + 1}/${downloadedClips.length} (hasAudio: ${hasAudio}, filter: ${clip.overlays?.filter || 'natural'}, items: ${clip.overlays?.items?.length || 0}, vo: ${Boolean(localVoPath)}, music: ${Boolean(localMusicPath)})...`
       );
 
+      const useTrim = Boolean(vlogRecord.use_magic_cut);
       await normalizeClip({
         inputPath: inPath,
         outputPath: normPath,
@@ -201,6 +233,8 @@ export async function processJob(job: VideoJob): Promise<void> {
         musicStartSec: clip.overlays?.musicStartSec,
         musicVolume: clip.overlays?.musicVolume,
         originalVolume: clip.overlays?.originalVolume,
+        trimStartSec: useTrim ? clip.trim_start_sec : null,
+        trimEndSec: useTrim ? clip.trim_end_sec : null,
       });
 
       normalizedClips.push(normPath);
@@ -215,7 +249,45 @@ export async function processJob(job: VideoJob): Promise<void> {
     const durationSec = await getVideoDuration(vlogOutPath);
     console.log(`[Worker] Total vlog duration: ${durationSec} seconds.`);
 
-    // 8. Generate share.mp4 version (video + watermark + 1.5s end card)
+    // 7b. Generate WebVTT subtitles if group has AI features enabled
+    let localVttPath: string | null = null;
+    let remoteVttPath: string | null = vlogRecord.subtitles_path ?? null;
+    let vttText: string | null = vlogRecord.subtitles_vtt ?? null;
+
+    const { data: grpRow } = await supabase
+      .from('groups')
+      .select('ai_features_enabled')
+      .eq('id', groupId)
+      .maybeSingle();
+
+    if (grpRow?.ai_features_enabled !== false) {
+      try {
+        if (!vttText) {
+          const speechMp3 = path.join(tempDir, 'speech.mp3');
+          const hasSpeechAudio = await extractAudioForSpeech(vlogOutPath, speechMp3);
+          vttText = await generateSubtitlesVtt(
+            hasSpeechAudio ? speechMp3 : null,
+            clipRecords,
+            vlogRecord.caption
+          );
+        }
+        if (vttText) {
+          localVttPath = path.join(tempDir, 'subtitles.vtt');
+          await fs.promises.writeFile(localVttPath, vttText, 'utf8');
+          remoteVttPath = `${groupId}/${pickId}/subtitles.vtt`;
+          await supabase.storage
+            .from('clips')
+            .upload(remoteVttPath, Buffer.from(vttText, 'utf8'), {
+              contentType: 'text/vtt',
+              upsert: true,
+            });
+        }
+      } catch (subErr) {
+        console.warn('[Worker] Subtitle generation skipped:', subErr);
+      }
+    }
+
+    // 8. Generate share.mp4 version (video + watermark + burned subtitles + 1.5s end card)
     const shareOutPath = path.join(tempDir, 'share.mp4');
     const watermarkFile = path.join(config.assetsDir, 'watermark.png');
     const endcardFile = path.join(config.assetsDir, 'endcard.png');
@@ -225,7 +297,7 @@ export async function processJob(job: VideoJob): Promise<void> {
     }
 
     console.log('[Worker] Generating share.mp4 with watermark and end card...');
-    await createShareVideo(vlogOutPath, watermarkFile, endcardFile, shareOutPath, tempDir);
+    await createShareVideo(vlogOutPath, watermarkFile, endcardFile, shareOutPath, tempDir, localVttPath);
 
     // 9. Upload artifacts to Supabase Storage:
     // Destination paths in clips bucket:
@@ -274,6 +346,8 @@ export async function processJob(job: VideoJob): Promise<void> {
         stitched_path: remoteVlogPath,
         cover_path: remoteCoverPath,
         duration_sec: durationSec,
+        ...(remoteVttPath ? { subtitles_path: remoteVttPath } : {}),
+        ...(vttText ? { subtitles_vtt: vttText } : {}),
       })
       .eq('id', vlogRecord.id);
 

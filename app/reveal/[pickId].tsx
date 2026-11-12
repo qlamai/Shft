@@ -33,7 +33,7 @@ import {
   skipTurn,
   notifyPicked,
   getRemainingSkips,
-  getTodayDailyPromptText,
+  getPersonalisedGroupPrompt,
 } from '@/lib/api';
 
 import { useMyProfile } from '@/hooks/useProfile';
@@ -99,13 +99,15 @@ export default function RevealScreen() {
 
   const overlineText = `${groupName.toUpperCase()} · ${dayOfWeek}`;
 
-  // Fetch DB daily prompt if present (fallback to local deterministic 365-prompt bank)
+  // Fetch DB/personalised prompt if AI is enabled (fallback to local deterministic 365-prompt bank)
   useEffect(() => {
-    const tz = pick?.groups?.timezone ?? 'Asia/Kolkata';
-    void getTodayDailyPromptText('en', tz).then((text) => {
+    if (!pick?.group_id) return;
+    const tz = pick.groups?.timezone ?? 'Asia/Kolkata';
+    const aiEnabled = pick.groups?.ai_features_enabled ?? true;
+    void getPersonalisedGroupPrompt(pick.group_id, aiEnabled, tz, 'en').then((text) => {
       if (text) setPromptText(text);
     });
-  }, [pick?.groups?.timezone]);
+  }, [pick?.group_id, pick?.groups?.timezone, pick?.groups?.ai_features_enabled]);
 
   // Compute remaining skips this week when it is the user's turn
   useEffect(() => {

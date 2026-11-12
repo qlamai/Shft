@@ -34,6 +34,17 @@ We do **not** sell, rent, or monetize your personal data. We do **not** run thir
 
 ---
 
+### 3A. Optional AI Features
+Each group owner can enable or disable **AI features** at any time in **Group Settings → Rules → AI features**. When enabled:
+- **Magic Cut**: Analyzes clip audio energy and scene timing to suggest tighter highlight trim points (3–6 seconds).
+- **Subtitles**: Transcribes spoken audio into Hindi, English, or Hinglish captions stored solely in your group's private bucket.
+- **Weekly Recap & Yearly Wrapped**: Compiles your group's stats and highlight reel exclusively for your private group members.
+- **Personalised Daily Prompts**: Uses only your group's past vlog captions and prompt history (never video frames or audio) to suggest fresh daily prompts.
+
+External AI providers configured on our server process media ephemerally via paid API tiers with zero data retention and **never train external models** on your clips, audio, captions, or photos.
+
+---
+
 ### 4. Storage and Security
 All data is stored and processed using **Supabase** (hosted on secure cloud infrastructure).
 - **Database**: PostgreSQL protected by strict Row Level Security (RLS) policies. Only authenticated members of a specific group can access that group's vlogs, clips, reactions, and comments.

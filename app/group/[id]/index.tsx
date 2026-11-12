@@ -340,6 +340,40 @@ export default function GroupScreen() {
           </AppText>
         </View>
 
+        {/* Weekly Recap Entry Row */}
+        {group && group.ai_features_enabled !== false && (
+          <GroupedList style={styles.recapGroup}>
+            <ListRow
+              title={`This week in ${group.name}`}
+              subtitle="Weekly recap"
+              showChevron
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                router.push({
+                  pathname: '/recap/[groupId]',
+                  params: { groupId: group.id, kind: 'weekly' },
+                } as never);
+              }}
+              isLast={new Date().getMonth() !== 11}
+            />
+            {new Date().getMonth() === 11 && (
+              <ListRow
+                title={`This year in ${group.name}`}
+                subtitle="Yearly wrapped"
+                showChevron
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  router.push({
+                    pathname: '/recap/[groupId]',
+                    params: { groupId: group.id, kind: 'yearly' },
+                  } as never);
+                }}
+                isLast
+              />
+            )}
+          </GroupedList>
+        )}
+
         {/* Segmented Control: Days | People */}
         <View style={styles.segmentedControl}>
           <Pressable
@@ -827,6 +861,9 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.xs,
   },
   hostSheetList: {
+    marginHorizontal: 0,
+  },
+  recapGroup: {
     marginHorizontal: 0,
   },
 });

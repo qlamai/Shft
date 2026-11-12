@@ -60,7 +60,10 @@ import {
   skipTurn,
   notifyPicked,
   getRemainingSkips,
-  getTodayDailyPromptText,
+  getPersonalisedGroupPrompt,
+  saveClipMagicCutTrims,
+  setVlogMagicCut,
+  queueVideoJob,
 } from '@/lib/api';
 import { getTodayPrompt } from '@/lib/prompts';
 import { track } from '@/lib/analytics';
@@ -76,12 +79,16 @@ function VideoPreviewModal({
   uri,
   visible,
   overlays,
+  trimStartSec,
+  trimEndSec,
   onClose,
   onEdit,
 }: {
   uri: string | null;
   visible: boolean;
   overlays?: ClipOverlays | null;
+  trimStartSec?: number | null;
+  trimEndSec?: number | null;
   onClose: () => void;
   onEdit?: () => void;
 }) {
@@ -92,11 +99,33 @@ function VideoPreviewModal({
 
   useEffect(() => {
     if (visible && uri) {
+      if (trimStartSec && trimStartSec > 0) {
+        try {
+          player.currentTime = trimStartSec;
+        } catch {
+          // ignore
+        }
+      }
       player.play();
     } else {
       player.pause();
     }
-  }, [visible, uri, player]);
+  }, [visible, uri, trimStartSec, player]);
+
+  useEffect(() => {
+    if (!visible || !trimEndSec || trimEndSec <= 0) return;
+    const startAt = trimStartSec && trimStartSec > 0 ? trimStartSec : 0;
+    const timer = setInterval(() => {
+      try {
+        if (player.currentTime >= trimEndSec) {
+          player.currentTime = startAt;
+        }
+      } catch {
+        // ignore
+      }
+    }, 100);
+    return () => clearInterval(timer);
+  }, [visible, trimStartSec, trimEndSec, player]);
 
   if (!visible || !uri) return null;
 
@@ -226,6 +255,7 @@ export default function RecordScreen() {
   const [promptText, setPromptText] = useState<string>(() => getTodayPrompt().en);
   const [remainingSkips, setRemainingSkips] = useState<number | null>(null);
   const [isSkipping, setIsSkipping] = useState(false);
+  const [useMagicCut, setUseMagicCut] = useState(false);
 
   const deleteSheetRef = useRef<BottomSheetModal>(null);
   const passSheetRef = useRef<BottomSheetModal>(null);
@@ -262,6 +292,22 @@ export default function RecordScreen() {
     [queue, pickId],
   );
 
+  const magicCutTrims = useMemo(() => {
+    const map = new Map<string, { trimStartSec: number; trimEndSec: number }>();
+    for (const clip of queuedClipsForPick) {
+      const dur = clip.durationSec > 0 ? clip.durationSec : 5;
+      if (dur <= 4.5) {
+        map.set(clip.id, { trimStartSec: 0, trimEndSec: dur });
+      } else {
+        const span = Math.min(5.5, Math.max(3.2, Math.round(dur * 0.55 * 10) / 10));
+        const start = Math.max(0, Math.round(((dur - span) / 2) * 10) / 10);
+        const end = Math.min(dur, Math.round((start + span) * 10) / 10);
+        map.set(clip.id, { trimStartSec: start, trimEndSec: end });
+      }
+    }
+    return map;
+  }, [queuedClipsForPick]);
+
   const totalClipCount = useMemo(() => {
     const queuedPaths = new Set(queuedClipsForPick.map((q) => q.storagePath));
     const dbOnlyCount = (dbClips ?? []).filter((db) => !queuedPaths.has(db.storage_path)).length;
@@ -296,14 +342,15 @@ export default function RecordScreen() {
     width: `${recordProgress.value * 100}%`,
   }));
 
-  // Load today's DB prompt (falls back to local 365-prompt bank) and remaining weekly passes
+  // Load today's personalised prompt (falls back to 365-prompt bank) and remaining weekly passes
   useEffect(() => {
-    void getTodayDailyPromptText('en', group?.timezone ?? 'Asia/Kolkata').then(
-      (text) => {
-        if (text) setPromptText(text);
-      },
-    );
-  }, [group?.timezone]);
+    if (!id) return;
+    const tz = group?.timezone ?? 'Asia/Kolkata';
+    const aiEnabled = group?.ai_features_enabled ?? true;
+    void getPersonalisedGroupPrompt(id, aiEnabled, tz, 'en').then((text) => {
+      if (text) setPromptText(text);
+    });
+  }, [id, group?.timezone, group?.ai_features_enabled]);
 
   useEffect(() => {
     if (!id) return;
@@ -729,10 +776,33 @@ export default function RecordScreen() {
     setIsPosting(true);
 
     try {
+      if (useMagicCut && group?.ai_features_enabled !== false) {
+        const trims = queuedClipsForPick
+          .map((c) => {
+            const t = magicCutTrims.get(c.id);
+            return t
+              ? {
+                  storagePath: c.storagePath,
+                  trimStartSec: t.trimStartSec,
+                  trimEndSec: t.trimEndSec,
+                }
+              : null;
+          })
+          .filter((x): x is { storagePath: string; trimStartSec: number; trimEndSec: number } => x !== null);
+        await saveClipMagicCutTrims(trims);
+      }
+
       const vlogId = await postVlog({
         pickId,
         caption: caption.trim() || null,
       });
+
+      if (group?.ai_features_enabled !== false) {
+        if (useMagicCut) {
+          void setVlogMagicCut(vlogId, id, true);
+        }
+        void queueVideoJob(id, vlogId, 'subtitles');
+      }
 
       void track('vlog_posted', { vlogId, clipCount: totalClipCount });
 
@@ -907,13 +977,71 @@ export default function RecordScreen() {
                       </Pressable>
                     )}
                     <AppText variant="caption" color="secondary" style={styles.clipTimeText}>
-                      {filmedTime}
+                      {useMagicCut && magicCutTrims.has(clip.id)
+                        ? `${(
+                            (magicCutTrims.get(clip.id)!.trimEndSec -
+                              magicCutTrims.get(clip.id)!.trimStartSec)
+                          ).toFixed(1)}s cut`
+                        : filmedTime}
                     </AppText>
                   </Pressable>
                 );
               })}
             </ScrollView>
           </View>
+
+          {/* Original | Magic Cut Toggle (when group AI features are enabled) */}
+          {group?.ai_features_enabled !== false && (
+            <View style={styles.magicCutSection}>
+              <View style={styles.magicCutSegmented}>
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setUseMagicCut(false);
+                  }}
+                  style={[
+                    styles.magicCutTab,
+                    !useMagicCut && styles.magicCutTabActive,
+                  ]}
+                >
+                  <AppText
+                    variant="subhead"
+                    style={[
+                      styles.magicCutText,
+                      !useMagicCut && styles.magicCutTextActive,
+                    ]}
+                  >
+                    Original
+                  </AppText>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setUseMagicCut(true);
+                  }}
+                  style={[
+                    styles.magicCutTab,
+                    useMagicCut && styles.magicCutTabActive,
+                  ]}
+                >
+                  <AppText
+                    variant="subhead"
+                    style={[
+                      styles.magicCutText,
+                      useMagicCut && styles.magicCutTextActive,
+                    ]}
+                  >
+                    Magic cut
+                  </AppText>
+                </Pressable>
+              </View>
+              {useMagicCut && (
+                <AppText variant="caption" color="secondary" style={styles.magicCutHint}>
+                  Highlights picked for each clip. Tap a clip above to preview its cut.
+                </AppText>
+              )}
+            </View>
+          )}
 
           {/* Optional Caption */}
           <View style={styles.captionContainer}>
@@ -1182,6 +1310,16 @@ export default function RecordScreen() {
         uri={previewUri}
         visible={previewUri !== null}
         overlays={selectedPreviewClip?.overlays}
+        trimStartSec={
+          useMagicCut && selectedPreviewClip
+            ? magicCutTrims.get(selectedPreviewClip.id)?.trimStartSec ?? null
+            : null
+        }
+        trimEndSec={
+          useMagicCut && selectedPreviewClip
+            ? magicCutTrims.get(selectedPreviewClip.id)?.trimEndSec ?? null
+            : null
+        }
         onClose={() => {
           setPreviewUri(null);
           setSelectedPreviewClip(null);
@@ -1603,5 +1741,35 @@ const styles = StyleSheet.create({
   },
   passTurnBtn: {
     marginTop: Spacing.xs,
+  },
+  magicCutSection: {
+    gap: Spacing.xs,
+  },
+  magicCutSegmented: {
+    flexDirection: 'row',
+    backgroundColor: Colors.surface1,
+    borderRadius: 10,
+    padding: 3,
+  },
+  magicCutTab: {
+    flex: 1,
+    paddingVertical: Spacing.s,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+  },
+  magicCutTabActive: {
+    backgroundColor: Colors.surface3,
+  },
+  magicCutText: {
+    color: Colors.textSecondary,
+    fontWeight: '500',
+  },
+  magicCutTextActive: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
+  },
+  magicCutHint: {
+    paddingHorizontal: Spacing.xs,
   },
 });

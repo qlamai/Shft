@@ -200,6 +200,97 @@ export function getTodayPrompt(date: Date = new Date()): DailyPromptItem {
   return PROMPTS[idx];
 }
 
+interface ThemePromptRule {
+  keywords: string[];
+  en: string;
+  hi: string;
+}
+
+const THEME_PROMPT_RULES: ThemePromptRule[] = [
+  {
+    keywords: ['chai', 'tea', 'coffee', 'latte', 'matcha', 'cafe', 'cup'],
+    en: 'Show us today’s chai or coffee moment',
+    hi: 'आज की चाय या कॉफ़ी का पल दिखाओ',
+  },
+  {
+    keywords: ['gym', 'run', 'walk', 'workout', 'yoga', 'steps', 'cycle'],
+    en: 'How did you move your body today?',
+    hi: 'आज थोड़ी कसरत या सैर कैसी रही?',
+  },
+  {
+    keywords: ['lunch', 'dinner', 'food', 'cook', 'breakfast', 'biryani', 'pizza', 'snack', 'eat'],
+    en: 'What is on your plate right now?',
+    hi: 'आज खाने में क्या ख़ास था?',
+  },
+  {
+    keywords: ['work', 'desk', 'code', 'office', 'study', 'exam', 'class', 'project', 'meeting'],
+    en: 'One honest second from your work or study desk',
+    hi: 'काम या पढ़ाई के बीच का एक सच्चा पल',
+  },
+  {
+    keywords: ['rain', 'sunset', 'sky', 'clouds', 'sun', 'weather', 'evening', 'night'],
+    en: 'Step outside and show us the sky today',
+    hi: 'आज बाहर का आसमान और मौसम दिखाओ',
+  },
+  {
+    keywords: ['train', 'metro', 'bus', 'drive', 'traffic', 'flight', 'trip', 'commute'],
+    en: 'Show us a glimpse of your commute or journey',
+    hi: 'आज के सफ़र की एक झलक दिखाओ',
+  },
+];
+
+/**
+ * Suggests a personalised daily prompt using ONLY the group's past vlog captions
+ * and prompt history (never video content). Falls back to the 365-day bank when
+ * AI features are disabled or when no strong caption theme is detected.
+ */
+export function getPersonalisedPrompt(params: {
+  recentCaptions: string[];
+  promptHistory?: string[];
+  aiEnabled?: boolean;
+  date?: Date;
+}): DailyPromptItem {
+  const { recentCaptions, promptHistory = [], aiEnabled = true, date = new Date() } = params;
+  const fallback = getTodayPrompt(date);
+
+  if (!aiEnabled || recentCaptions.length === 0) {
+    return fallback;
+  }
+
+  const combinedText = recentCaptions.join(' ').toLowerCase();
+  const historySet = new Set(promptHistory.map((p) => p.toLowerCase()));
+
+  let bestRule: ThemePromptRule | null = null;
+  let bestScore = 0;
+
+  for (const rule of THEME_PROMPT_RULES) {
+    if (historySet.has(rule.en.toLowerCase())) continue;
+    let score = 0;
+    for (const kw of rule.keywords) {
+      if (combinedText.includes(kw)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestRule = rule;
+    }
+  }
+
+  if (bestRule && bestScore >= 1) {
+    return { en: bestRule.en, hi: bestRule.hi };
+  }
+
+  // Fallback to next unseen prompt from the 365 bank
+  const doy = getDayOfYear(date);
+  for (let offset = 0; offset < 30; offset++) {
+    const candidate = PROMPTS[(doy - 1 + offset) % PROMPTS.length];
+    if (!historySet.has(candidate.en.toLowerCase())) {
+      return candidate;
+    }
+  }
+
+  return fallback;
+}
+
 /**
  * Generates rows compatible with `public.seed_daily_prompts(p_rows jsonb)`
  * starting from `startDate` (YYYY-MM-DD) for all 365 days in both EN and HI.

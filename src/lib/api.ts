@@ -10,6 +10,7 @@ import type { Tables } from '@/lib/supabase';
 import type { Json } from '@/types/database';
 import type { ClipOverlays, MusicTrack } from '@/types/creative';
 import { DEFAULT_MUSIC_TRACKS } from '@/types/creative';
+import { getPersonalisedPrompt, getTodayPrompt } from '@/lib/prompts';
 
 // ─── Shared error helper ──────────────────────────────────────────────────────
 
@@ -627,6 +628,10 @@ export async function getVlog(vlogId: string): Promise<VlogDetail> {
         cover_path: null,
         duration_sec: null,
         stitched_path: null,
+        magic_cut_path: null,
+        subtitles_path: null,
+        subtitles_vtt: null,
+        use_magic_cut: false,
       };
     } else {
       raise('Vlog not found.');
@@ -1350,6 +1355,7 @@ export type GroupSettings = Pick<
   | 'pick_mode'
   | 'invite_policy'
   | 'timezone'
+  | 'ai_features_enabled'
 >;
 
 export async function updateGroupSettings(
@@ -1861,5 +1867,397 @@ export async function notifySocial(params: {
   } catch (err) {
     console.warn('[notifySocial] skipped:', err);
   }
+}
+
+// =========================================================
+// STEP 15: AI FEATURES (MAGIC CUT, SUBTITLES, RECAPS, PERSONALISED PROMPTS)
+// =========================================================
+
+export interface SubtitleCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+function parseVttTimestamp(raw: string): number {
+  const clean = raw.trim().replace(',', '.');
+  const parts = clean.split(':').map(Number);
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  return Number(clean) || 0;
+}
+
+export function parseWebVtt(vttText: string): SubtitleCue[] {
+  const blocks = vttText.replace(/\r\n/g, '\n').split('\n\n');
+  const cues: SubtitleCue[] = [];
+
+  for (const block of blocks) {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timeLineIdx === -1) continue;
+
+    const [startRaw, endRaw] = lines[timeLineIdx].split('-->');
+    const text = lines
+      .slice(timeLineIdx + 1)
+      .join(' ')
+      .trim();
+    if (!text) continue;
+
+    cues.push({
+      startSec: parseVttTimestamp(startRaw),
+      endSec: parseVttTimestamp(endRaw),
+      text,
+    });
+  }
+
+  return cues;
+}
+
+export async function getPersonalisedGroupPrompt(
+  groupId: string,
+  aiEnabled = true,
+  timezone = 'Asia/Kolkata',
+  language: 'en' | 'hi' = 'en',
+): Promise<string> {
+  // Check explicit DB prompt first
+  const dbPrompt = await getTodayDailyPromptText(language, timezone);
+  if (!aiEnabled) {
+    return dbPrompt ?? getTodayPrompt()[language];
+  }
+
+  try {
+    const [{ data: recentVlogs }, { data: recentPrompts }] = await Promise.all([
+      supabase
+        .from('vlogs')
+        .select('caption')
+        .eq('group_id', groupId)
+        .not('caption', 'is', null)
+        .order('posted_at', { ascending: false })
+        .limit(12),
+      supabase
+        .from('daily_prompts')
+        .select('text')
+        .eq('language', language)
+        .order('prompt_date', { ascending: false })
+        .limit(14),
+    ]);
+
+    const captions = (recentVlogs ?? [])
+      .map((v) => v.caption ?? '')
+      .filter((c) => c.trim().length > 0);
+    const history = (recentPrompts ?? []).map((p) => p.text);
+
+    if (captions.length === 0 && dbPrompt) {
+      return dbPrompt;
+    }
+
+    const suggested = getPersonalisedPrompt({
+      recentCaptions: captions,
+      promptHistory: history,
+      aiEnabled,
+    });
+
+    return suggested[language];
+  } catch {
+    return dbPrompt ?? getTodayPrompt()[language];
+  }
+}
+
+export async function saveClipMagicCutTrims(
+  trims: Array<{ storagePath: string; trimStartSec: number; trimEndSec: number }>,
+): Promise<void> {
+  for (const item of trims) {
+    const { error } = await supabase
+      .from('clips')
+      .update({
+        trim_start_sec: item.trimStartSec,
+        trim_end_sec: item.trimEndSec,
+      })
+      .eq('storage_path', item.storagePath);
+    if (error) {
+      console.warn('[saveClipMagicCutTrims] skipped:', error.message);
+      return;
+    }
+  }
+}
+
+export async function queueVideoJob(
+  groupId: string,
+  vlogId: string | null,
+  type: 'autoedit' | 'subtitles' | 'recap',
+): Promise<void> {
+  const { error } = await supabase.from('video_jobs').insert({
+    group_id: groupId,
+    vlog_id: vlogId,
+    type,
+    status: 'queued',
+  });
+  if (error) {
+    console.warn(`[queueVideoJob:${type}] skipped:`, error.message);
+  }
+}
+
+export async function setVlogMagicCut(
+  vlogId: string,
+  groupId: string,
+  useMagicCut: boolean,
+): Promise<void> {
+  const { error } = await supabase
+    .from('vlogs')
+    .update({ use_magic_cut: useMagicCut })
+    .eq('id', vlogId);
+
+  if (error) {
+    console.warn('[setVlogMagicCut] skipped:', error.message);
+  }
+
+  if (useMagicCut) {
+    await queueVideoJob(groupId, vlogId, 'autoedit');
+  }
+}
+
+export async function getVlogSubtitlesCues(
+  vlog: Vlog,
+  clips: Clip[],
+): Promise<SubtitleCue[]> {
+  if (vlog.subtitles_vtt) {
+    const parsed = parseWebVtt(vlog.subtitles_vtt);
+    if (parsed.length > 0) return parsed;
+  }
+
+  if (vlog.subtitles_path) {
+    try {
+      const signed = await getSignedMediaUrl(vlog.subtitles_path);
+      if (signed) {
+        const res = await fetch(signed);
+        if (res.ok) {
+          const text = await res.text();
+          const parsed = parseWebVtt(text);
+          if (parsed.length > 0) return parsed;
+        }
+      }
+    } catch {
+      // Fallback cleanly
+    }
+  }
+
+  // Fallback cues derived from clip overlays or vlog caption so CC always shows meaningful cues
+  const fallbackCues: SubtitleCue[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < clips.length; i++) {
+    const c = clips[i];
+    const dur = c.duration_sec && Number(c.duration_sec) > 0 ? Number(c.duration_sec) : 5;
+    const rawOv = c.overlays as unknown as ClipOverlays | null | undefined;
+    const overlayText = rawOv && !Array.isArray(rawOv)
+      ? (rawOv.items ?? []).map((it) => it.text.trim()).filter(Boolean).join(' · ')
+      : '';
+
+    const line = overlayText || (i === 0 && vlog.caption ? vlog.caption.trim() : '');
+    if (line) {
+      fallbackCues.push({
+        startSec: cursor,
+        endSec: cursor + Math.min(dur, 4.5),
+        text: line,
+      });
+    }
+    cursor += dur;
+  }
+
+  return fallbackCues;
+}
+
+export interface RecapPlayableClip {
+  clipId: string;
+  signedUrl: string;
+  authorName: string;
+  authorAvatar: string | null;
+  trimStartSec: number;
+  trimEndSec: number;
+}
+
+export interface GroupRecapSummary {
+  kind: 'weekly' | 'yearly';
+  groupId: string;
+  groupName: string;
+  overline: string;
+  periodLabel: string;
+  daysFilmed: number;
+  totalDays: number;
+  momentsCount: number;
+  reactionsCount: number;
+  mostWatchedLabel: string | null;
+  mostWatchedVlogId: string | null;
+  recapVideoSignedUrl: string | null;
+  playableClips: RecapPlayableClip[];
+}
+
+export async function getGroupRecap(
+  groupId: string,
+  kind: 'weekly' | 'yearly' = 'weekly',
+): Promise<GroupRecapSummary> {
+  const group = await getGroup(groupId);
+  const tz = group.timezone || 'Asia/Kolkata';
+  const totalDays = kind === 'yearly' ? 365 : 7;
+  const sinceIso = new Date(
+    Date.now() - totalDays * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  // Read cached recap row if generated by weekly-recap cron/worker
+  const { data: savedRecap } = await supabase
+    .from('group_recaps')
+    .select('*')
+    .eq('group_id', groupId)
+    .eq('kind', kind)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  // Also compute live stats from vlogs/clips/reactions/views so mobile testing works immediately
+  const { data: vlogs = [] } = await supabase
+    .from('vlogs')
+    .select('id, pick_id, user_id, posted_at, profiles(name, avatar_url)')
+    .eq('group_id', groupId)
+    .gte('posted_at', sinceIso)
+    .order('posted_at', { ascending: true });
+
+  const vlogRows = (vlogs ?? []) as unknown as Array<{
+    id: string;
+    pick_id: string;
+    user_id: string;
+    posted_at: string;
+    profiles: { name: string; avatar_url: string | null } | null;
+  }>;
+
+  const pickIds = vlogRows.map((v) => v.pick_id);
+  const vlogIds = vlogRows.map((v) => v.id);
+
+  let clipsRows: Clip[] = [];
+  let reactionsCount = 0;
+  let viewsRows: Array<{ vlog_id: string }> = [];
+
+  if (pickIds.length > 0) {
+    const [clipsRes, reactRes, viewsRes] = await Promise.all([
+      supabase
+        .from('clips')
+        .select('*')
+        .in('pick_id', pickIds)
+        .order('position', { ascending: true }),
+      supabase
+        .from('reactions')
+        .select('vlog_id', { count: 'exact', head: true })
+        .in('vlog_id', vlogIds),
+      supabase.from('vlog_views').select('vlog_id').in('vlog_id', vlogIds),
+    ]);
+    clipsRows = (clipsRes.data ?? []) as Clip[];
+    reactionsCount = reactRes.count ?? 0;
+    viewsRows = (viewsRes.data ?? []) as Array<{ vlog_id: string }>;
+  }
+
+  // Compute Most Watched vlog in period
+  let mostWatchedLabel = savedRecap?.most_watched_label ?? null;
+  let mostWatchedVlogId = savedRecap?.most_watched_vlog_id ?? null;
+
+  if (vlogRows.length > 0 && !mostWatchedLabel) {
+    const viewMap = new Map<string, number>();
+    for (const vw of viewsRows) {
+      viewMap.set(vw.vlog_id, (viewMap.get(vw.vlog_id) ?? 0) + 1);
+    }
+
+    let topVlog = vlogRows[0];
+    let topViews = -1;
+    for (const v of vlogRows) {
+      const cnt = viewMap.get(v.id) ?? 0;
+      if (cnt > topViews) {
+        topViews = cnt;
+        topVlog = v;
+      }
+    }
+
+    const firstName = (topVlog.profiles?.name ?? 'Friend').split(' ')[0];
+    const labelUnit =
+      kind === 'yearly'
+        ? new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: tz }).format(
+            new Date(topVlog.posted_at),
+          )
+        : new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: tz }).format(
+            new Date(topVlog.posted_at),
+          );
+
+    mostWatchedLabel = `${firstName}’s ${labelUnit}`;
+    mostWatchedVlogId = topVlog.id;
+  }
+
+  // Sign pre-rendered recap video if present
+  let recapVideoSignedUrl: string | null = null;
+  if (savedRecap?.video_path) {
+    recapVideoSignedUrl = await getSignedMediaUrl(savedRecap.video_path);
+  }
+
+  // Build fallback playable clip reel (up to 15 highlight clips across the period's vlogs)
+  const vlogByPickId = new Map(vlogRows.map((v) => [v.pick_id, v]));
+  const pickedClips: Clip[] = [];
+  const seenPicks = new Set<string>();
+  for (const c of clipsRows) {
+    if (!seenPicks.has(c.pick_id)) {
+      seenPicks.add(c.pick_id);
+      pickedClips.push(c);
+    }
+  }
+  const reelClips = pickedClips.slice(0, 15);
+  let playableClips: RecapPlayableClip[] = [];
+
+  if (reelClips.length > 0) {
+    const paths = reelClips.map((c) => c.storage_path);
+    const { data: signedUrls } = await supabase.storage
+      .from('clips')
+      .createSignedUrls(paths, 3600);
+    const urlMap = new Map((signedUrls ?? []).map((s) => [s.path, s.signedUrl]));
+
+    playableClips = reelClips
+      .map((c) => {
+        const vlogRow = vlogByPickId.get(c.pick_id);
+        const rawDur = c.duration_sec && Number(c.duration_sec) > 0 ? Number(c.duration_sec) : 5;
+        return {
+          clipId: c.id,
+          signedUrl: urlMap.get(c.storage_path) ?? '',
+          authorName: vlogRow?.profiles?.name ?? 'Friend',
+          authorAvatar: vlogRow?.profiles?.avatar_url ?? null,
+          trimStartSec: c.trim_start_sec ?? 0,
+          trimEndSec: c.trim_end_sec ?? Math.min(rawDur, 5),
+        };
+      })
+      .filter((c) => !!c.signedUrl);
+  }
+
+  const now = new Date();
+  const periodLabel =
+    savedRecap?.period_label ??
+    (kind === 'yearly'
+      ? String(now.getFullYear())
+      : `Last 7 days`);
+
+  return {
+    kind,
+    groupId,
+    groupName: group.name,
+    overline: kind === 'yearly' ? 'THIS YEAR' : 'THIS WEEK',
+    periodLabel,
+    daysFilmed: savedRecap?.days_filmed ?? vlogRows.length,
+    totalDays: savedRecap?.total_days ?? totalDays,
+    momentsCount: savedRecap?.moments_count ?? clipsRows.length,
+    reactionsCount: savedRecap?.reactions_count ?? reactionsCount,
+    mostWatchedLabel,
+    mostWatchedVlogId,
+    recapVideoSignedUrl,
+    playableClips,
+  };
 }
 

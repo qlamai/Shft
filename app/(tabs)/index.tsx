@@ -540,6 +540,49 @@ export default function TodayScreen() {
           </View>
         )}
 
+        {/* Recaps (Weekly & December Yearly Wrapped) */}
+        {groups &&
+          groups.some((g) => g.ai_features_enabled !== false) && (
+            <GroupedList header="RECAPS">
+              {groups
+                .filter((g) => g.ai_features_enabled !== false)
+                .map((g, idx, arr) => {
+                  const isDecember = new Date().getMonth() === 11;
+                  const isLastGroup = idx === arr.length - 1;
+                  return (
+                    <React.Fragment key={`recap-${g.id}`}>
+                      <ListRow
+                        title={`This week in ${g.name}`}
+                        showChevron
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => {});
+                          router.push({
+                            pathname: '/recap/[groupId]',
+                            params: { groupId: g.id, kind: 'weekly' },
+                          } as never);
+                        }}
+                        isLast={isLastGroup && !isDecember}
+                      />
+                      {isDecember && (
+                        <ListRow
+                          title={`This year in ${g.name}`}
+                          showChevron
+                          onPress={() => {
+                            void Haptics.selectionAsync().catch(() => {});
+                            router.push({
+                              pathname: '/recap/[groupId]',
+                              params: { groupId: g.id, kind: 'yearly' },
+                            } as never);
+                          }}
+                          isLast={isLastGroup}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+            </GroupedList>
+          )}
+
         {/* On This Day */}
         {onThisDayEntries && onThisDayEntries.length > 0 && (
           <GroupedList header="ON THIS DAY">

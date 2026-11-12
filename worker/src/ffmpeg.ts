@@ -136,6 +136,8 @@ export interface NormalizeOptions {
   musicStartSec?: number;
   musicVolume?: number;
   originalVolume?: number;
+  trimStartSec?: number | null;
+  trimEndSec?: number | null;
 }
 
 /**
@@ -164,6 +166,8 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
     musicStartSec = 0,
     musicVolume = 0.5,
     originalVolume = 1.0,
+    trimStartSec = null,
+    trimEndSec = null,
   } = options;
 
   // ─── 1. Build Video Filter Chain ──────────────────────────────────────────
@@ -212,7 +216,17 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
   const videoFilterString = videoFilterParts.join(',');
 
   // ─── 2. Build Audio & Input Options ────────────────────────────────────────
-  const inputs: string[] = ['-i', inputPath];
+  const trimArgs: string[] = [];
+  if (trimStartSec !== null && trimStartSec > 0) {
+    trimArgs.push('-ss', trimStartSec.toFixed(2));
+  }
+  if (trimEndSec !== null && trimEndSec > 0) {
+    const startVal = trimStartSec && trimStartSec > 0 ? trimStartSec : 0;
+    const span = Math.max(1, trimEndSec - startVal);
+    trimArgs.push('-t', span.toFixed(2));
+  }
+
+  const inputs: string[] = [...trimArgs, '-i', inputPath];
   let nextInputIdx = 1;
 
   let voInputIdx: number | null = null;
@@ -253,6 +267,7 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
     } else {
       await execFFmpeg([
         '-y',
+        ...trimArgs,
         '-i', inputPath,
         '-f', 'lavfi',
         '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
@@ -355,26 +370,53 @@ export async function createShareVideo(
   watermarkPath: string,
   endcardPath: string,
   outputPath: string,
-  tempDir: string
+  tempDir: string,
+  subtitlesVttPath?: string | null
 ): Promise<void> {
   const watermarkedVlog = path.join(tempDir, 'watermarked_vlog.mp4');
   const endcardVideo = path.join(tempDir, 'endcard_clip.mp4');
 
-  // Step 1: Overlay small 40%-white "shft" watermark in bottom-right corner
-  // 32px padding from right, 40px padding from bottom
-  await execFFmpeg([
-    '-y',
-    '-i', vlogPath,
-    '-i', watermarkPath,
-    '-filter_complex', '[0:v][1:v]overlay=W-w-32:H-h-40[v]',
-    '-map', '[v]',
-    '-map', '0:a',
-    '-c:v', 'libx264',
-    '-preset', 'veryfast',
-    '-crf', '26',
-    '-c:a', 'copy',
-    watermarkedVlog,
-  ]);
+  // Step 1: Overlay small 40%-white "shft" watermark in bottom-right corner (and burn subtitles if present)
+  let filterComplex = '[0:v][1:v]overlay=W-w-32:H-h-40[v]';
+  if (subtitlesVttPath && fs.existsSync(subtitlesVttPath)) {
+    const escapedSub = subtitlesVttPath
+      .replace(/\\/g, '/')
+      .replace(/:/g, '\\:')
+      .replace(/'/g, "\\'");
+    filterComplex = `[0:v][1:v]overlay=W-w-32:H-h-40,subtitles='${escapedSub}':force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=3,Outline=1,MarginV=48'[v]`;
+  }
+
+  try {
+    await execFFmpeg([
+      '-y',
+      '-i', vlogPath,
+      '-i', watermarkPath,
+      '-filter_complex', filterComplex,
+      '-map', '[v]',
+      '-map', '0:a',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '26',
+      '-c:a', 'copy',
+      watermarkedVlog,
+    ]);
+  } catch (subErr) {
+    if (!subtitlesVttPath) throw subErr;
+    console.warn('[FFmpeg] Subtitle burn fallback without VTT:', subErr);
+    await execFFmpeg([
+      '-y',
+      '-i', vlogPath,
+      '-i', watermarkPath,
+      '-filter_complex', '[0:v][1:v]overlay=W-w-32:H-h-40[v]',
+      '-map', '[v]',
+      '-map', '0:a',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '26',
+      '-c:a', 'copy',
+      watermarkedVlog,
+    ]);
+  }
 
   // Step 2: Render 1.5s end card clip with silent audio
   await execFFmpeg([
@@ -411,4 +453,64 @@ export async function createShareVideo(
     '-movflags', '+faststart',
     outputPath,
   ]);
+}
+
+/**
+ * Extracts a lightweight 16kHz mono MP3 audio track from a video for speech transcription.
+ */
+export async function extractAudioForSpeech(inputPath: string, outputAudioPath: string): Promise<boolean> {
+  const hasAud = await hasAudioStream(inputPath);
+  if (!hasAud) return false;
+
+  await execFFmpeg([
+    '-y',
+    '-i', inputPath,
+    '-vn',
+    '-ac', '1',
+    '-ar', '16000',
+    '-b:a', '48k',
+    outputAudioPath,
+  ]);
+  return true;
+}
+
+/**
+ * Computes a smart highlight window [startSec, endSec] (3–6 seconds) using FFmpeg
+ * scene detection + audio energy heuristics as a reliable local baseline.
+ */
+export async function detectSmartHighlightWindow(
+  inputPath: string,
+  durationSec: number
+): Promise<{ startSec: number; endSec: number }> {
+  const dur = durationSec > 0 ? durationSec : await getVideoDuration(inputPath);
+  if (dur <= 4.5) {
+    return { startSec: 0, endSec: Math.max(1, Math.round(dur * 10) / 10) };
+  }
+
+  const targetLen = Math.min(5.5, Math.max(3.5, Math.round(dur * 0.55 * 10) / 10));
+  let bestTime = Math.max(0, (dur - targetLen) / 2);
+
+  try {
+    const { stderr } = await execFFmpeg([
+      '-i', inputPath,
+      '-af', 'astats=metadata=1:reset=1',
+      '-vf', 'scdet=threshold=12',
+      '-f', 'null',
+      '-',
+    ]);
+
+    const scMatch = stderr.match(/lavfi\.scd\.time:\s*([\d.]+)/);
+    if (scMatch && scMatch[1]) {
+      const sceneTs = parseFloat(scMatch[1]);
+      if (!isNaN(sceneTs) && sceneTs + targetLen <= dur) {
+        bestTime = Math.max(0, sceneTs - 0.5);
+      }
+    }
+  } catch {
+    // Fallback cleanly to centered highlight window
+  }
+
+  const startSec = Math.round(Math.max(0, Math.min(bestTime, dur - targetLen)) * 10) / 10;
+  const endSec = Math.round(Math.min(dur, startSec + targetLen) * 10) / 10;
+  return { startSec, endSec };
 }

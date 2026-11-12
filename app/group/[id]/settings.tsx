@@ -146,6 +146,9 @@ export default function GroupSettingsScreen() {
   const [invitePolicy, setInvitePolicy] = useState(
     group?.invite_policy ?? 'everyone',
   );
+  const [aiFeaturesEnabled, setAiFeaturesEnabled] = useState(
+    group?.ai_features_enabled ?? true,
+  );
   const [muted, setMuted] = useState(myMembership?.muted ?? false);
   const [reminders, setReminders] = useState(myMembership?.reminders ?? true);
 
@@ -159,6 +162,7 @@ export default function GroupSettingsScreen() {
       setSkipsPerWeek(group.skips_per_week ?? 1);
       setPickMode(group.pick_mode ?? 'fair');
       setInvitePolicy(group.invite_policy ?? 'everyone');
+      setAiFeaturesEnabled(group.ai_features_enabled ?? true);
     }
   }, [group]);
 
@@ -415,6 +419,21 @@ export default function GroupSettingsScreen() {
                   }
                 : undefined
             }
+          />
+          <ListRow
+            title="AI features"
+            subtitle="Magic cut, subtitles, recaps & prompts"
+            switchValue={isOwner ? aiFeaturesEnabled : undefined}
+            onSwitchChange={
+              isOwner
+                ? (val) => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setAiFeaturesEnabled(val);
+                    void applySetting({ ai_features_enabled: val });
+                  }
+                : undefined
+            }
+            value={!isOwner ? (aiFeaturesEnabled ? 'On' : 'Off') : undefined}
             isLast
           />
         </GroupedList>
