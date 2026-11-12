@@ -61,7 +61,7 @@ async function uploadFileNative(
   storagePath: string,
   fileUri: string,
   contentType: string,
-  timeoutMs = 120000,
+  timeoutMs = 240_000,
   onProgress?: (fraction: number) => void,
 ): Promise<void> {
   const {
@@ -374,7 +374,7 @@ export const useUploadStore = create<UploadStoreState>()(
                 clip.storagePath,
                 clip.localVideoUri,
                 'video/mp4',
-                120000,
+                240_000,
                 (fraction) => {
                   const progress = Math.round((0.1 + fraction * 0.75) * 100) / 100;
                   set((state) => ({
@@ -495,7 +495,7 @@ export const useUploadStore = create<UploadStoreState>()(
                 ),
               }));
             } catch (err) {
-              console.error('[Upload Failed Step]:', err);
+              console.warn('[Upload Failed Step]:', err);
               const nextRetry = clip.retryCount + 1;
               void track('clip_upload_failed', { pickId: clip.pickId, retryCount: nextRetry });
               const delay =

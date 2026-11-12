@@ -341,3 +341,16 @@ create table public.subscriptions (
 alter table public.subscriptions enable row level security;
 create policy "read own subscription" on public.subscriptions
   for select to authenticated using (user_id = auth.uid());
+
+-- =========================================
+-- STAGE 2: increase clips bucket size limit and add audio MIME types for voiceovers
+-- =========================================
+update storage.buckets
+set
+  file_size_limit = 52428800,
+  allowed_mime_types = array[
+    'video/mp4', 'video/quicktime',
+    'image/jpeg', 'image/png', 'image/webp',
+    'audio/mp4', 'audio/x-m4a', 'audio/m4a', 'audio/aac', 'audio/wav'
+  ]
+where id = 'clips';

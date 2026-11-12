@@ -20,6 +20,7 @@ import * as VideoThumbnails from 'expo-video-thumbnails';
 import * as Crypto from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library';
+import * as LegacyFileSystem from 'expo-file-system';
 import Constants from 'expo-constants';
 import { Feather } from '@expo/vector-icons';
 import { Image } from 'expo-image';
@@ -510,6 +511,9 @@ export default function RecordScreen() {
         allowsEditing: true,
         videoMaxDuration: 10,
         quality: 1,
+        // iOS: compress gallery video to 720p before reading so we stay under the 50 MB bucket limit
+        videoQuality: ImagePicker.UIImagePickerControllerQualityType.Medium,
+        videoExportPreset: ImagePicker.VideoExportPreset.H264_1280x720,
       });
 
       if (result.canceled || !result.assets || result.assets.length === 0) {
@@ -517,6 +521,17 @@ export default function RecordScreen() {
       }
 
       const asset = result.assets[0];
+
+      // Guard: reject files > 48 MB before queuing to avoid 413 from Supabase Storage
+      try {
+        const fileInfo = await LegacyFileSystem.getInfoAsync(asset.uri);
+        if (fileInfo.exists && (fileInfo as { size?: number }).size !== undefined && (fileInfo as { size: number }).size > 48 * 1024 * 1024) {
+          setToastMessage('Video file is too large (max 48 MB). Try a shorter clip.');
+          return;
+        }
+      } catch {
+        // Non-fatal: proceed if size check fails
+      }
 
       // Enforce 10-second limit if the OS picker did not trim
       const rawSec = asset.duration
