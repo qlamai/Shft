@@ -3,8 +3,9 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
-import { addClipRow } from '@/lib/api';
+import { addClipRow, updateClipEdits as apiUpdateClipEdits } from '@/lib/api';
 import { track } from '@/lib/analytics';
+import type { ClipOverlays } from '@/types/creative';
 
 export interface QueuedClip {
   id: string; // random UUID
@@ -21,6 +22,9 @@ export interface QueuedClip {
   progress: number; // 0 to 1
   retryCount: number;
   dbClipId?: string; // id returned by Postgres once inserted
+  source?: 'camera' | 'gallery';
+  overlays?: ClipOverlays | null;
+  musicTrackId?: string | null;
 }
 
 interface UploadStoreState {
@@ -33,6 +37,10 @@ interface UploadStoreState {
   cleanDeadClips: (pickId?: string) => Promise<void>;
   processQueue: () => Promise<void>;
   retryFailedForPick: (pickId: string) => void;
+  updateClipEdits: (
+    clipId: string,
+    edits: { overlays?: ClipOverlays; musicTrackId?: string | null },
+  ) => Promise<void>;
 }
 
 const BACKOFF_DELAYS_MS = [2000, 5000, 15000, 60000];
@@ -266,6 +274,31 @@ export const useUploadStore = create<UploadStoreState>()(
         }, 50);
       },
 
+      updateClipEdits: async (clipId: string, edits) => {
+        set((state) => ({
+          queue: state.queue.map((c) =>
+            c.id === clipId || c.dbClipId === clipId
+              ? {
+                  ...c,
+                  overlays: edits.overlays !== undefined ? edits.overlays : c.overlays,
+                  musicTrackId: edits.musicTrackId !== undefined ? edits.musicTrackId : c.musicTrackId,
+                }
+              : c,
+          ),
+        }));
+
+        // If already saved to database, also update row in Postgres
+        const target = get().queue.find((c) => c.id === clipId || c.dbClipId === clipId);
+        const dbId = target?.dbClipId;
+        if (dbId) {
+          try {
+            await apiUpdateClipEdits(dbId, edits);
+          } catch (err) {
+            console.warn('[useUploadStore] Failed to sync edits to DB:', err);
+          }
+        }
+      },
+
       processQueue: async () => {
         // Synchronous lock prevents duplicate parallel loops triggered on the same JS tick
         if (activeUploadLoop) return;
@@ -382,6 +415,9 @@ export const useUploadStore = create<UploadStoreState>()(
                 storagePath: clip.storagePath,
                 durationSec: clip.durationSec,
                 position: clip.position,
+                source: clip.source ?? 'camera',
+                overlays: clip.overlays,
+                musicTrackId: clip.musicTrackId,
               });
 
               console.log('[Upload 3/3] Clip row inserted!', inserted.id);

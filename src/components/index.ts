@@ -21,4 +21,6 @@ export * from './CommunityGuidelinesSheet';
 export * from './ModerationActionSheet';
 export * from './OfflineBar';
 export * from './PreparingVideoModal';
+export * from './ClipOverlayView';
+export * from './ClipEditModal';
 

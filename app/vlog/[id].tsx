@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { VideoView, useVideoPlayer } from 'expo-video';
+import { useAudioPlayer } from 'expo-audio';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -40,6 +41,7 @@ import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { PreparingVideoModal } from '@/components/PreparingVideoModal';
+import { ClipOverlayView } from '@/components/ClipOverlayView';
 import { ReportSheet, ReportTarget } from '@/components/ReportSheet';
 import { ModerationActionSheet, ModerationTarget } from '@/components/ModerationActionSheet';
 import { TextButton } from '@/components/TextButton';
@@ -48,6 +50,7 @@ import { track } from '@/lib/analytics';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
 import { getSignedMediaUrl } from '@/lib/api';
+import type { ClipOverlays } from '@/types/creative';
 
 import { useMyProfile } from '@/hooks/useProfile';
 import { useVlog, useVlogClips, useSignedClipUrls } from '@/hooks/useVlogs';
@@ -260,6 +263,104 @@ export default function VlogScreen() {
   const loadedUrlRef = useRef<string | null>(null);
   const currentClipUrl = clipList[currentClipIndex]?.signedUrl;
 
+  const activeClip = clips?.[currentClipIndex] ?? currentClipItem?.clip;
+  const activeOverlays = useMemo(() => {
+    const raw = activeClip?.overlays as unknown as ClipOverlays | null | undefined;
+    if (!raw || Array.isArray(raw)) return null;
+    return raw;
+  }, [activeClip?.overlays]);
+
+  // ─── Synced Audio Players for Unstitched Playback (Voiceover + Music) ──────
+  const [isHoldingPause, setIsHoldingPause] = useState(false);
+
+  const voUrl = !hasStitched && !isEnded ? (currentClipItem?.voiceoverSignedUrl ?? null) : null;
+  const musicUrl = !hasStitched && !isEnded ? (currentClipItem?.musicSignedUrl ?? null) : null;
+
+  const voPlayer = useAudioPlayer(voUrl);
+  const musicPlayer = useAudioPlayer(musicUrl);
+
+  // Apply original clip audio volume in unstitched playback
+  useEffect(() => {
+    try {
+      if (!hasStitched && activeOverlays?.originalVolume !== undefined) {
+        player.volume = activeOverlays.originalVolume;
+      } else {
+        player.volume = 1.0;
+      }
+    } catch {
+      // Ignore if player isn't ready yet
+    }
+  }, [hasStitched, activeOverlays?.originalVolume, player]);
+
+  // Seek & start voiceover when clip changes
+  useEffect(() => {
+    if (!voUrl || hasStitched || isEnded) {
+      try {
+        voPlayer.pause();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    try {
+      voPlayer.volume = 1.0;
+      void voPlayer.seekTo(0);
+      if (!isHoldingPause) {
+        voPlayer.play();
+      }
+    } catch {
+      // Ignore
+    }
+  }, [voUrl, currentClipIndex, hasStitched, isEnded, voPlayer]);
+
+  // Seek & start music track when clip changes
+  useEffect(() => {
+    if (!musicUrl || hasStitched || isEnded) {
+      try {
+        musicPlayer.pause();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    try {
+      musicPlayer.volume = activeOverlays?.musicVolume ?? 0.5;
+      void musicPlayer.seekTo(activeOverlays?.musicStartSec ?? 0);
+      if (!isHoldingPause) {
+        musicPlayer.play();
+      }
+    } catch {
+      // Ignore
+    }
+  }, [
+    musicUrl,
+    currentClipIndex,
+    hasStitched,
+    isEnded,
+    activeOverlays?.musicVolume,
+    activeOverlays?.musicStartSec,
+    musicPlayer,
+  ]);
+
+  // Pause/resume synced audio on hold gesture or vlog end without re-seeking
+  useEffect(() => {
+    if (isHoldingPause || isEnded || hasStitched) {
+      try {
+        voPlayer.pause();
+        musicPlayer.pause();
+      } catch {
+        // Ignore
+      }
+    } else {
+      try {
+        if (voUrl) voPlayer.play();
+        if (musicUrl) musicPlayer.play();
+      } catch {
+        // Ignore
+      }
+    }
+  }, [isHoldingPause, isEnded, hasStitched, voUrl, musicUrl, voPlayer, musicPlayer]);
+
   // ─── Controls Visibility & Inactivity Timer ────────────────────────────────
   const controlsOpacity = useSharedValue(1);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -333,12 +434,24 @@ export default function VlogScreen() {
       player.currentTime = 0;
       setCurrentProgress(0);
       player.play();
+      try {
+        if (voUrl) {
+          void voPlayer.seekTo(0);
+          voPlayer.play();
+        }
+        if (musicUrl) {
+          void musicPlayer.seekTo(activeOverlays?.musicStartSec ?? 0);
+          musicPlayer.play();
+        }
+      } catch {
+        // Ignore
+      }
     } else if (currentClipIndex > 0) {
       setCurrentClipIndex((prev) => prev - 1);
       setCurrentProgress(0);
       startControlsTimer();
     }
-  }, [hasStitched, clipSegments, currentClipIndex, player, startControlsTimer]);
+  }, [hasStitched, clipSegments, currentClipIndex, player, startControlsTimer, voUrl, musicUrl, voPlayer, musicPlayer, activeOverlays?.musicStartSec]);
 
   const handleRestartVlog = useCallback(async () => {
     setCurrentClipIndex(0);
@@ -484,12 +597,14 @@ export default function VlogScreen() {
 
   // ─── Gesture Handlers (all with .runOnJS(true) to avoid Worklets warning) ───
   const handlePressAndHoldStart = useCallback(() => {
+    setIsHoldingPause(true);
     player.pause();
     controlsOpacity.value = withTiming(0, { duration: 150 });
     if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
   }, [player, controlsOpacity]);
 
   const handlePressAndHoldEnd = useCallback(() => {
+    setIsHoldingPause(false);
     player.play();
     startControlsTimer();
   }, [player, startControlsTimer]);
@@ -646,10 +761,10 @@ export default function VlogScreen() {
 
   // ─── Time Formatting ───────────────────────────────────────────────────────
   const filmedTimeText = useMemo(() => {
-    if (!currentClipItem?.clip?.recorded_at) return '';
-    const d = new Date(currentClipItem.clip.recorded_at);
+    if (!activeClip?.recorded_at) return '';
+    const d = new Date(activeClip.recorded_at);
     return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  }, [currentClipItem]);
+  }, [activeClip?.recorded_at]);
 
   // Animated styles (NO dependency arrays on native)
   const animatedControlsStyle = useAnimatedStyle(() => ({
@@ -706,6 +821,7 @@ export default function VlogScreen() {
           surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
           nativeControls={false}
         />
+        <ClipOverlayView overlays={!hasStitched ? activeOverlays : null} />
       </View>
 
       {/* ─── BLACK END CARD ─────────────────────────────────────────────────── */}
@@ -757,11 +873,18 @@ export default function VlogScreen() {
                     <AppText variant="headline" style={styles.authorName}>
                       {authorName}
                     </AppText>
-                    {filmedTimeText ? (
-                      <AppText variant="caption" color="secondary">
-                        {filmedTimeText}
-                      </AppText>
-                    ) : null}
+                    <View style={styles.authorSubRow}>
+                      {filmedTimeText ? (
+                        <AppText variant="caption" color="secondary">
+                          {filmedTimeText}
+                        </AppText>
+                      ) : null}
+                      {activeClip?.source === 'gallery' ? (
+                        <AppText variant="caption" color="secondary" style={styles.galleryBadge}>
+                          {filmedTimeText ? ' · from gallery' : 'from gallery'}
+                        </AppText>
+                      ) : null}
+                    </View>
                   </View>
                 </View>
 
@@ -1108,6 +1231,13 @@ const styles = StyleSheet.create({
   },
   authorText: {
     gap: 1,
+  },
+  authorSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  galleryBadge: {
+    color: Colors.textSecondary,
   },
   authorName: {
     color: Colors.textPrimary,

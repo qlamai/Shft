@@ -61,7 +61,7 @@ async function getDistinctId(): Promise<string> {
 
   const generated = Crypto.randomUUID();
   cachedDistinctId = generated;
-  void AsyncStorage.setItem(DISTINCT_ID_KEY, generated).catch(() => {});
+  void AsyncStorage.setItem(DISTINCT_ID_KEY, generated).catch(() => { });
   return generated;
 }
 

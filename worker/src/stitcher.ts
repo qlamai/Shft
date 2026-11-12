@@ -127,14 +127,76 @@ export async function processJob(job: VideoJob): Promise<void> {
     console.log('[Worker] Extracting best-lit cover frame from first clip...');
     await extractCover(downloadedClips[0], coverPath);
 
-    // 5. Normalize all clips (scale, pad 720x1280, 30fps, add silent audio if missing)
+    // 5. Normalize all clips (scale, pad 720x1280, 30fps, burn overlays, mix audio)
     const normalizedClips: string[] = [];
     for (let i = 0; i < downloadedClips.length; i++) {
+      const clip = clipRecords[i];
       const inPath = downloadedClips[i];
       const normPath = path.join(tempDir, `norm_${i}.mp4`);
       const hasAudio = await hasAudioStream(inPath);
-      console.log(`[Worker] Normalizing clip ${i + 1}/${downloadedClips.length} (hasAudio: ${hasAudio})...`);
-      await normalizeClip(inPath, normPath, hasAudio);
+
+      // Download voiceover audio if present
+      let localVoPath: string | null = null;
+      if (clip.overlays?.voiceoverPath) {
+        try {
+          const voLocalFile = path.join(tempDir, `vo_${i}.m4a`);
+          const { data: voBlob, error: voErr } = await supabase.storage
+            .from('clips')
+            .download(clip.overlays.voiceoverPath);
+
+          if (!voErr && voBlob) {
+            const voBuf = Buffer.from(await voBlob.arrayBuffer());
+            await fs.promises.writeFile(voLocalFile, voBuf);
+            localVoPath = voLocalFile;
+          }
+        } catch (voErr) {
+          console.warn(`[Worker] Could not download voiceover for clip ${i}:`, voErr);
+        }
+      }
+
+      // Download music track if present
+      let localMusicPath: string | null = null;
+      if (clip.music_track_id) {
+        try {
+          const { data: track } = await supabase
+            .from('music_tracks')
+            .select('storage_path')
+            .eq('id', clip.music_track_id)
+            .maybeSingle();
+
+          if (track?.storage_path) {
+            const musicLocalFile = path.join(tempDir, `music_${i}.mp3`);
+            const { data: mBlob, error: mErr } = await supabase.storage
+              .from('clips')
+              .download(track.storage_path);
+
+            if (!mErr && mBlob) {
+              const mBuf = Buffer.from(await mBlob.arrayBuffer());
+              await fs.promises.writeFile(musicLocalFile, mBuf);
+              localMusicPath = musicLocalFile;
+            }
+          }
+        } catch (mErr) {
+          console.warn(`[Worker] Could not download music for clip ${i}:`, mErr);
+        }
+      }
+
+      console.log(
+        `[Worker] Normalizing clip ${i + 1}/${downloadedClips.length} (hasAudio: ${hasAudio}, filter: ${clip.overlays?.filter || 'natural'}, items: ${clip.overlays?.items?.length || 0}, vo: ${Boolean(localVoPath)}, music: ${Boolean(localMusicPath)})...`
+      );
+
+      await normalizeClip({
+        inputPath: inPath,
+        outputPath: normPath,
+        hasAudio,
+        overlays: clip.overlays,
+        voiceoverAudioPath: localVoPath,
+        musicAudioPath: localMusicPath,
+        musicStartSec: clip.overlays?.musicStartSec,
+        musicVolume: clip.overlays?.musicVolume,
+        originalVolume: clip.overlays?.originalVolume,
+      });
+
       normalizedClips.push(normPath);
     }
 
@@ -256,4 +318,3 @@ export async function processJob(job: VideoJob): Promise<void> {
     }
   }
 }
-

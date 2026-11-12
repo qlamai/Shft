@@ -18,6 +18,10 @@ import {
 } from 'expo-camera';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import * as Crypto from 'expo-crypto';
+import * as ImagePicker from 'expo-image-picker';
+import * as MediaLibrary from 'expo-media-library';
+import Constants from 'expo-constants';
+import { Feather } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import Animated, {
@@ -38,29 +42,38 @@ import { SegmentedProgress } from '@/components/SegmentedProgress';
 import { Sheet } from '@/components/Sheet';
 import { Toast } from '@/components/Toast';
 import { CommunityGuidelinesSheet } from '@/components/CommunityGuidelinesSheet';
+import { ClipEditModal } from '@/components/ClipEditModal';
+import { ClipOverlayView } from '@/components/ClipOverlayView';
 import { Haptics } from '@/lib/haptics';
 
 import { useMyProfile } from '@/hooks/useProfile';
 import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
 import { useAppStore } from '@/store/useAppStore';
-import { postVlog, notifyVlogPosted, deleteClip } from '@/lib/api';
+import { postVlog, notifyVlogPosted, deleteClip, uploadVoiceoverAudio } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import { Colors, Spacing, Radii } from '@/theme';
+import type { ClipOverlays } from '@/types/creative';
 
 const MAX_CLIPS = 10;
 const MAX_DURATION_SEC = 10;
+// Safe detection for standalone dev builds vs Expo Go; CameraView guarantees 100% Expo Go stability
+const IS_STANDALONE_BUILD = Constants.appOwnership !== 'expo';
 
 // ─── Full-Screen Video Preview Modal ──────────────────────────────────────────
 
 function VideoPreviewModal({
   uri,
   visible,
+  overlays,
   onClose,
+  onEdit,
 }: {
   uri: string | null;
   visible: boolean;
+  overlays?: ClipOverlays | null;
   onClose: () => void;
+  onEdit?: () => void;
 }) {
   const player = useVideoPlayer(uri ?? '', (p) => {
     p.loop = true;
@@ -86,6 +99,7 @@ function VideoPreviewModal({
           contentFit="cover"
           nativeControls={false}
         />
+        <ClipOverlayView overlays={overlays} />
         <SafeAreaView style={previewStyles.overlay}>
           <View style={previewStyles.topBar}>
             <IconButton onPress={onClose}>
@@ -93,6 +107,15 @@ function VideoPreviewModal({
                 ✕
               </AppText>
             </IconButton>
+
+            {onEdit && (
+              <Pressable style={previewStyles.editBtn} onPress={onEdit}>
+                <Feather name="edit-2" size={14} color={Colors.textPrimary} />
+                <AppText variant="subhead" style={previewStyles.editBtnText}>
+                  Edit
+                </AppText>
+              </Pressable>
+            )}
           </View>
         </SafeAreaView>
       </View>
@@ -111,7 +134,25 @@ const previewStyles = StyleSheet.create({
     padding: Spacing.l,
   },
   topBar: {
-    alignItems: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
+  },
+  editBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(28, 28, 30, 0.75)',
+    paddingHorizontal: Spacing.m,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    borderWidth: 0.5,
+    borderColor: 'rgba(255, 255, 255, 0.15)',
+  },
+  editBtnText: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
   },
   closeText: {
     color: Colors.textPrimary,
@@ -138,6 +179,7 @@ export default function RecordScreen() {
   const retryFailedForPick = useUploadStore((state) => state.retryFailedForPick);
   const clearStuckClips = useUploadStore((state) => state.clearStuckClips);
   const cleanDeadClips = useUploadStore((state) => state.cleanDeadClips);
+  const updateClipEdits = useUploadStore((state) => state.updateClipEdits);
 
   // Camera permissions
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
@@ -160,6 +202,8 @@ export default function RecordScreen() {
   const [isReviewMode, setIsReviewMode] = useState(false);
   const [caption, setCaption] = useState('');
   const [previewUri, setPreviewUri] = useState<string | null>(null);
+  const [selectedPreviewClip, setSelectedPreviewClip] = useState<QueuedClip | null>(null);
+  const [editingClip, setEditingClip] = useState<QueuedClip | null>(null);
   const [selectedClipToDelete, setSelectedClipToDelete] = useState<string | null>(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -431,6 +475,7 @@ export default function RecordScreen() {
         position: totalClipCount + 1,
         durationSec: elapsedSec,
         recordedAt: new Date(recordStartTimeRef.current).toISOString(),
+        source: 'camera',
       });
 
       void track('clip_recorded', {
@@ -443,6 +488,155 @@ export default function RecordScreen() {
     } catch {
       setToastMessage('Couldn’t save clip.');
     }
+  };
+
+  // ─── Same-Day Gallery Upload ─────────────────────────────────────────────────
+
+  const handlePickFromGallery = async () => {
+    if (totalClipCount >= MAX_CLIPS || queuedClipsForPick.length >= MAX_CLIPS) {
+      setToastMessage('Max 10 moments reached.');
+      return;
+    }
+
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        setToastMessage('Gallery permission is needed to add videos.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['videos'],
+        allowsEditing: true,
+        videoMaxDuration: 10,
+        quality: 1,
+      });
+
+      if (result.canceled || !result.assets || result.assets.length === 0) {
+        return;
+      }
+
+      const asset = result.assets[0];
+
+      // Enforce 10-second limit if the OS picker did not trim
+      const rawSec = asset.duration
+        ? asset.duration > 1000
+          ? asset.duration / 1000
+          : asset.duration
+        : 0;
+      if (rawSec > 10.9) {
+        setToastMessage('Only clips up to 10 seconds can be added.');
+        return;
+      }
+
+      let isFilmedToday = false;
+      let creationDate = new Date();
+
+      if (asset.assetId) {
+        try {
+          const mlPerm = await MediaLibrary.getPermissionsAsync();
+          if (!mlPerm.granted && mlPerm.canAskAgain) {
+            await MediaLibrary.requestPermissionsAsync();
+          }
+          const assetInfo = await MediaLibrary.getAssetInfoAsync(asset.assetId);
+          const timeVal = assetInfo.creationTime || assetInfo.modificationTime;
+          if (timeVal) {
+            const ms = timeVal > 1e11 ? timeVal : timeVal * 1000;
+            creationDate = new Date(ms);
+            const now = new Date();
+            isFilmedToday =
+              creationDate.getFullYear() === now.getFullYear() &&
+              creationDate.getMonth() === now.getMonth() &&
+              creationDate.getDate() === now.getDate();
+          } else {
+            isFilmedToday = true;
+          }
+        } catch {
+          isFilmedToday = true;
+        }
+      } else {
+        isFilmedToday = true;
+      }
+
+      if (!isFilmedToday) {
+        setToastMessage('Only videos filmed today can be added.');
+        return;
+      }
+
+      const duration = rawSec > 0 ? Math.min(10, Math.max(1, Math.round(rawSec))) : 10;
+
+      const thumb = await VideoThumbnails.getThumbnailAsync(asset.uri, {
+        time: 0,
+        quality: 0.8,
+      });
+
+      const clipId = Crypto.randomUUID();
+      const storagePath = `${id}/${pickId}/${clipId}.mp4`;
+      const thumbStoragePath = `${id}/${pickId}/${clipId}.jpg`;
+
+      addClipToQueue({
+        id: clipId,
+        pickId,
+        groupId: id,
+        localVideoUri: asset.uri,
+        localThumbUri: thumb.uri,
+        storagePath,
+        thumbStoragePath,
+        position: totalClipCount + 1,
+        durationSec: duration,
+        recordedAt: creationDate.toISOString(),
+        source: 'gallery',
+      });
+
+      void track('clip_recorded', {
+        pickId,
+        durationSec: duration,
+        position: totalClipCount + 1,
+      });
+
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setToastMessage('Moment added from gallery.');
+    } catch {
+      setToastMessage('Could not load gallery video.');
+    }
+  };
+
+  // ─── Save Clip Edits ─────────────────────────────────────────────────────────
+
+  const handleSaveClipEdits = async (edits: {
+    overlays: ClipOverlays;
+    musicTrackId: string | null;
+    voiceoverLocalUri?: string | null;
+  }) => {
+    if (!editingClip) return;
+    const clipToUpdate = editingClip;
+    setEditingClip(null);
+
+    let updatedOverlays: ClipOverlays = { ...edits.overlays };
+
+    // Upload voiceover recording if attached
+    if (edits.voiceoverLocalUri && !updatedOverlays.voiceoverPath) {
+      try {
+        const voPath = await uploadVoiceoverAudio(
+          id,
+          pickId,
+          clipToUpdate.id,
+          edits.voiceoverLocalUri,
+        );
+        if (voPath) {
+          updatedOverlays.voiceoverPath = voPath;
+        }
+      } catch (err) {
+        console.warn('Could not upload voiceover audio:', err);
+      }
+    }
+
+    await updateClipEdits(clipToUpdate.id, {
+      overlays: updatedOverlays,
+      musicTrackId: edits.musicTrackId,
+    });
+
+    setToastMessage('Moment updated.');
   };
 
   // ─── Post Vlog ───────────────────────────────────────────────────────────────
@@ -555,20 +749,34 @@ export default function RecordScreen() {
               <AppText variant="caption" color="secondary" style={styles.clipsLabel}>
                 CLIPS ({totalClipCount} OF {MAX_CLIPS})
               </AppText>
-              {hasPendingClips && (
-                <Pressable
-                  onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    clearStuckClips(pickId);
-                    setToastMessage('Cleared stuck clips.');
-                  }}
-                  hitSlop={8}
-                >
-                  <AppText variant="caption" color="secondary" style={styles.clearStuckText}>
-                    Clear stuck
-                  </AppText>
-                </Pressable>
-              )}
+              <View style={styles.clipsHeaderActions}>
+                {totalClipCount < MAX_CLIPS && (
+                  <Pressable
+                    onPress={handlePickFromGallery}
+                    hitSlop={8}
+                    style={styles.addFromGalleryHeaderBtn}
+                  >
+                    <Feather name="image" size={13} color={Colors.textSecondary} />
+                    <AppText variant="caption" color="secondary" style={styles.addFromGalleryText}>
+                      Add from today
+                    </AppText>
+                  </Pressable>
+                )}
+                {hasPendingClips && (
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      clearStuckClips(pickId);
+                      setToastMessage('Cleared stuck clips.');
+                    }}
+                    hitSlop={8}
+                  >
+                    <AppText variant="caption" color="secondary" style={styles.clearStuckText}>
+                      Clear stuck
+                    </AppText>
+                  </Pressable>
+                )}
+              </View>
             </View>
 
             <ScrollView
@@ -584,7 +792,10 @@ export default function RecordScreen() {
                 return (
                   <Pressable
                     key={clip.id}
-                    onPress={() => setPreviewUri(clip.localVideoUri)}
+                    onPress={() => {
+                      setSelectedPreviewClip(clip);
+                      setPreviewUri(clip.localVideoUri);
+                    }}
                     onLongPress={() => {
                       void Haptics.selectionAsync().catch(() => {});
                       setSelectedClipToDelete(clip.id);
@@ -598,6 +809,28 @@ export default function RecordScreen() {
                       contentFit="cover"
                       cachePolicy="memory-disk"
                     />
+
+                    {/* Edit button */}
+                    <Pressable
+                      style={styles.clipEditBadge}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        void Haptics.selectionAsync().catch(() => {});
+                        setEditingClip(clip);
+                      }}
+                      hitSlop={8}
+                      accessibilityLabel="Edit clip"
+                    >
+                      <Feather name="edit-2" size={11} color={Colors.textPrimary} />
+                    </Pressable>
+
+                    {/* Gallery indicator */}
+                    {clip.source === 'gallery' && (
+                      <View style={styles.clipGalleryBadge}>
+                        <Feather name="image" size={10} color={Colors.textSecondary} />
+                      </View>
+                    )}
+
                     {(clip.status === 'uploading' || clip.status === 'queued') && (
                       <View style={styles.uploadingOverlay}>
                         <AppText variant="caption" style={styles.uploadingText}>
@@ -714,7 +947,7 @@ export default function RecordScreen() {
               </View>
             </View>
 
-            {/* Right Controls: Flip & Timer */}
+            {/* Right Controls: Flip, Timer & Gallery */}
             <View style={styles.rightControls}>
               <IconButton
                 onVideo
@@ -741,6 +974,17 @@ export default function RecordScreen() {
                 <AppText variant="caption" style={styles.timerToggleText}>
                   {timerSec > 0 ? '3s' : '⏱'}
                 </AppText>
+              </IconButton>
+
+              <IconButton
+                onVideo
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  void handlePickFromGallery();
+                }}
+                disabled={totalClipCount >= MAX_CLIPS}
+              >
+                <Feather name="image" size={18} color={Colors.textPrimary} />
               </IconButton>
             </View>
 
@@ -774,7 +1018,7 @@ export default function RecordScreen() {
               </View>
 
               <View style={styles.recordRow}>
-                {/* Left: Last thumbnail */}
+                {/* Left: Last thumbnail or Add from today */}
                 <View style={styles.sideSlot}>
                   {lastThumbnailUri ? (
                     <Pressable
@@ -792,7 +1036,16 @@ export default function RecordScreen() {
                       />
                     </Pressable>
                   ) : (
-                    <View style={styles.lastThumbEmpty} />
+                    <Pressable
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        void handlePickFromGallery();
+                      }}
+                      style={styles.galleryButtonEmpty}
+                      accessibilityLabel="Add from today"
+                    >
+                      <Feather name="image" size={20} color={Colors.textPrimary} />
+                    </Pressable>
                   )}
                 </View>
 
@@ -838,7 +1091,33 @@ export default function RecordScreen() {
       <VideoPreviewModal
         uri={previewUri}
         visible={previewUri !== null}
-        onClose={() => setPreviewUri(null)}
+        overlays={selectedPreviewClip?.overlays}
+        onClose={() => {
+          setPreviewUri(null);
+          setSelectedPreviewClip(null);
+        }}
+        onEdit={() => {
+          if (selectedPreviewClip) {
+            const clip = selectedPreviewClip;
+            setPreviewUri(null);
+            setSelectedPreviewClip(null);
+            setEditingClip(clip);
+          }
+        }}
+      />
+
+      {/* ─── CREATIVE EDIT MODAL ─────────────────────────────────────────── */}
+      <ClipEditModal
+        visible={editingClip !== null}
+        videoUri={editingClip?.localVideoUri || null}
+        clipId={editingClip?.id || ''}
+        groupId={id}
+        pickId={pickId}
+        recordedAt={editingClip?.recordedAt}
+        initialOverlays={editingClip?.overlays}
+        initialMusicTrackId={editingClip?.musicTrackId}
+        onClose={() => setEditingClip(null)}
+        onSave={handleSaveClipEdits}
       />
 
       {/* ─── DELETE CLIP CONFIRMATION SHEET ──────────────────────────────── */}
@@ -1011,6 +1290,16 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
   },
+  galleryButtonEmpty: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   recordOuterRing: {
     width: 76,
     height: 76,
@@ -1049,6 +1338,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  clipsHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.m,
+  },
+  addFromGalleryHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  addFromGalleryText: {
+    color: Colors.textSecondary,
+    fontWeight: '500',
+  },
   clipsLabel: {
     letterSpacing: 0.8,
   },
@@ -1076,6 +1379,32 @@ const styles = StyleSheet.create({
   clipThumbImage: {
     width: '100%',
     height: 96,
+  },
+  clipEditBadge: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+    zIndex: 5,
+  },
+  clipGalleryBadge: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
   },
   uploadingOverlay: {
     position: 'absolute',

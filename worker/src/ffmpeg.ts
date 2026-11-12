@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { config } from './config';
+import type { ClipOverlays } from './supabase';
 
 function execFilePromise(cmd: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -97,7 +98,6 @@ export async function extractCover(firstClipPath: string, outputPath: string): P
         '-f', 'null',
         '-',
       ]);
-
       const match = stderr.match(/YAVG[:=]\s*([\d.]+)/i);
       if (match && match[1]) {
         const yavg = parseFloat(match[1]);
@@ -126,48 +126,203 @@ export async function extractCover(firstClipPath: string, outputPath: string): P
   ]);
 }
 
+export interface NormalizeOptions {
+  inputPath: string;
+  outputPath: string;
+  hasAudio: boolean;
+  overlays?: ClipOverlays | null;
+  voiceoverAudioPath?: string | null;
+  musicAudioPath?: string | null;
+  musicStartSec?: number;
+  musicVolume?: number;
+  originalVolume?: number;
+}
+
+/**
+ * Helper to escape text for FFmpeg drawtext filter
+ */
+function escapeDrawText(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/:/g, '\\:')
+    .replace(/%/g, '%%');
+}
+
 /**
  * Normalizes an individual clip to 720x1280, 30 fps, H.264 CRF 26 veryfast, AAC 96k stereo 44100Hz
- * Adds silent audio if clip lacks an audio stream
+ * Burns Warm/Mono color filter, text overlays, and mixes voiceover/music via amix.
  */
-export async function normalizeClip(inputPath: string, outputPath: string, hasAudio: boolean): Promise<void> {
-  const videoFilter = 'scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30';
+export async function normalizeClip(options: NormalizeOptions): Promise<void> {
+  const {
+    inputPath,
+    outputPath,
+    hasAudio,
+    overlays,
+    voiceoverAudioPath,
+    musicAudioPath,
+    musicStartSec = 0,
+    musicVolume = 0.5,
+    originalVolume = 1.0,
+  } = options;
+
+  // ─── 1. Build Video Filter Chain ──────────────────────────────────────────
+  const videoFilterParts: string[] = [
+    'scale=720:1280:force_original_aspect_ratio=decrease',
+    'pad=720:1280:(ow-iw)/2:(oh-ih)/2:black',
+    'setsar=1',
+    'fps=30',
+  ];
+
+  // Film color look
+  const filter = overlays?.filter || 'natural';
+  if (filter === 'warm') {
+    videoFilterParts.push('colorbalance=rs=0.15:gs=0.05:bs=-0.1');
+  } else if (filter === 'mono') {
+    videoFilterParts.push('hue=s=0,eq=contrast=1.1');
+  }
+
+  // Text & detail overlays
+  if (overlays?.items && overlays.items.length > 0) {
+    for (const item of overlays.items) {
+      const cleanText = escapeDrawText(item.text);
+      const isTitle = item.style === 'title';
+      const isDetail = item.type === 'detail';
+      const baseSize = isTitle ? 48 : isDetail ? 26 : 30;
+      const fontSize = Math.round(baseSize * (item.scale || 1));
+      const xPos = Math.round(Math.max(10, Math.min(680, item.x * 720)));
+      const yPos = Math.round(Math.max(40, Math.min(1220, item.y * 1280)));
+
+      if (isDetail) {
+        videoFilterParts.push(
+          `drawtext=text='${cleanText}':x=${xPos}:y=${yPos}:fontsize=${fontSize}:fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=8`
+        );
+      } else if (isTitle) {
+        videoFilterParts.push(
+          `drawtext=text='${cleanText}':x=${xPos}:y=${yPos}:fontsize=${fontSize}:fontcolor=white:shadowcolor=black@0.8:shadowx=2:shadowy=2`
+        );
+      } else {
+        videoFilterParts.push(
+          `drawtext=text='${cleanText}':x=${xPos}:y=${yPos}:fontsize=${fontSize}:fontcolor=white:shadowcolor=black@0.75:shadowx=1:shadowy=1`
+        );
+      }
+    }
+  }
+
+  const videoFilterString = videoFilterParts.join(',');
+
+  // ─── 2. Build Audio & Input Options ────────────────────────────────────────
+  const inputs: string[] = ['-i', inputPath];
+  let nextInputIdx = 1;
+
+  let voInputIdx: number | null = null;
+  if (voiceoverAudioPath && fs.existsSync(voiceoverAudioPath)) {
+    inputs.push('-i', voiceoverAudioPath);
+    voInputIdx = nextInputIdx++;
+  }
+
+  let musicInputIdx: number | null = null;
+  if (musicAudioPath && fs.existsSync(musicAudioPath)) {
+    if (musicStartSec > 0) {
+      inputs.push('-ss', String(musicStartSec));
+    }
+    inputs.push('-i', musicAudioPath);
+    musicInputIdx = nextInputIdx++;
+  }
+
+  // Audio filter graph
+  const hasVoiceover = voInputIdx !== null;
+  const hasMusic = musicInputIdx !== null;
+
+  if (!hasVoiceover && !hasMusic) {
+    // Standard case: original clip audio or silent fallback
+    if (hasAudio) {
+      await execFFmpeg([
+        '-y',
+        ...inputs,
+        '-vf', videoFilterString,
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '26',
+        '-c:a', 'aac',
+        '-b:a', '96k',
+        '-ar', '44100',
+        '-ac', '2',
+        outputPath,
+      ]);
+    } else {
+      await execFFmpeg([
+        '-y',
+        '-i', inputPath,
+        '-f', 'lavfi',
+        '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+        '-vf', videoFilterString,
+        '-map', '0:v:0',
+        '-map', '1:a:0',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '26',
+        '-c:a', 'aac',
+        '-b:a', '96k',
+        '-ar', '44100',
+        '-ac', '2',
+        '-shortest',
+        outputPath,
+      ]);
+    }
+    return;
+  }
+
+  // ─── Complex Filter Mixing (Video + Original Audio + Voiceover/Music) ──────
+  const filterComplexParts: string[] = [];
+  filterComplexParts.push(`[0:v]${videoFilterString}[outv]`);
+
+  const audioLabelsToMix: string[] = [];
 
   if (hasAudio) {
-    await execFFmpeg([
-      '-y',
-      '-i', inputPath,
-      '-vf', videoFilter,
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '26',
-      '-c:a', 'aac',
-      '-b:a', '96k',
-      '-ar', '44100',
-      '-ac', '2',
-      outputPath,
-    ]);
+    filterComplexParts.push(`[0:a]volume=${originalVolume.toFixed(2)}[a_orig]`);
+    audioLabelsToMix.push('[a_orig]');
   } else {
-    // Clip has no audio: synthesize silent audio stream
-    await execFFmpeg([
-      '-y',
-      '-i', inputPath,
-      '-f', 'lavfi',
-      '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
-      '-vf', videoFilter,
-      '-map', '0:v:0',
-      '-map', '1:a:0',
-      '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '26',
-      '-c:a', 'aac',
-      '-b:a', '96k',
-      '-ar', '44100',
-      '-ac', '2',
-      '-shortest',
-      outputPath,
-    ]);
+    // Add silent track as base
+    inputs.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+    const silentIdx = nextInputIdx++;
+    filterComplexParts.push(`[${silentIdx}:a]volume=1.0[a_orig]`);
+    audioLabelsToMix.push('[a_orig]');
   }
+
+  if (hasVoiceover && voInputIdx !== null) {
+    filterComplexParts.push(`[${voInputIdx}:a]volume=1.0[a_vo]`);
+    audioLabelsToMix.push('[a_vo]');
+  }
+
+  if (hasMusic && musicInputIdx !== null) {
+    filterComplexParts.push(`[${musicInputIdx}:a]volume=${musicVolume.toFixed(2)}[a_mu]`);
+    audioLabelsToMix.push('[a_mu]');
+  }
+
+  // Mix with amix
+  filterComplexParts.push(
+    `${audioLabelsToMix.join('')}amix=inputs=${audioLabelsToMix.length}:duration=first:dropout_transition=2[outa]`
+  );
+
+  const filterComplexString = filterComplexParts.join(';');
+
+  await execFFmpeg([
+    '-y',
+    ...inputs,
+    '-filter_complex', filterComplexString,
+    '-map', '[outv]',
+    '-map', '[outa]',
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-crf', '26',
+    '-c:a', 'aac',
+    '-b:a', '96k',
+    '-ar', '44100',
+    '-ac', '2',
+    '-shortest',
+    outputPath,
+  ]);
 }
 
 /**
@@ -257,4 +412,3 @@ export async function createShareVideo(
     outputPath,
   ]);
 }
-

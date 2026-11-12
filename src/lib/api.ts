@@ -3,8 +3,12 @@
  * ALL Supabase calls live here and nowhere else.
  * Screens and hooks import from this file only.
  */
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
 import type { Tables } from '@/lib/supabase';
+import type { Json } from '@/types/database';
+import type { ClipOverlays, MusicTrack } from '@/types/creative';
+import { DEFAULT_MUSIC_TRACKS } from '@/types/creative';
 
 // ─── Shared error helper ──────────────────────────────────────────────────────
 
@@ -38,6 +42,8 @@ export interface SignedClip {
   clip: Clip;
   signedUrl: string;
   thumbSignedUrl?: string;
+  voiceoverSignedUrl?: string;
+  musicSignedUrl?: string;
 }
 
 // =========================================================
@@ -736,6 +742,40 @@ export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
   const thumbPaths = clips.map((c) => c.storage_path.replace(/\.mp4$/i, '.jpg'));
   const allPaths = [...videoPaths, ...thumbPaths];
 
+  // Also sign voiceovers if present in overlays
+  clips.forEach((clip) => {
+    const overlays = clip.overlays as unknown as ClipOverlays | undefined;
+    if (overlays && !Array.isArray(overlays) && overlays.voiceoverPath) {
+      allPaths.push(overlays.voiceoverPath);
+    }
+  });
+
+  // Resolve music track storage paths if any clips use music
+  const trackIds = Array.from(
+    new Set(clips.map((c) => c.music_track_id).filter((id): id is string => Boolean(id))),
+  );
+  const musicPathByTrackId = new Map<string, string>();
+  if (trackIds.length > 0) {
+    DEFAULT_MUSIC_TRACKS.forEach((t) => musicPathByTrackId.set(t.id, t.storage_path));
+    try {
+      const { data: trackRows } = await supabase
+        .from('music_tracks')
+        .select('id, storage_path')
+        .in('id', trackIds);
+      trackRows?.forEach((row) => {
+        if (row.id && row.storage_path) {
+          musicPathByTrackId.set(row.id, row.storage_path);
+        }
+      });
+    } catch {
+      // Fallback to default tracks map
+    }
+    trackIds.forEach((id) => {
+      const p = musicPathByTrackId.get(id);
+      if (p) allPaths.push(p);
+    });
+  }
+
   const { data, error } = await supabase.storage
     .from('clips')
     .createSignedUrls(allPaths, 60 * 60); // 1 hour
@@ -755,11 +795,20 @@ export async function getSignedClipUrls(clips: Clip[]): Promise<SignedClip[]> {
     const videoUrl = urlMap.get(clip.storage_path) || data?.[i]?.signedUrl || '';
     const thumbPath = clip.storage_path.replace(/\.mp4$/i, '.jpg');
     const thumbUrl = urlMap.get(thumbPath);
+    const overlays = clip.overlays as unknown as ClipOverlays | undefined;
+    const voiceoverUrl =
+      overlays && !Array.isArray(overlays) && overlays.voiceoverPath
+        ? urlMap.get(overlays.voiceoverPath)
+        : undefined;
+    const musicPath = clip.music_track_id ? musicPathByTrackId.get(clip.music_track_id) : undefined;
+    const musicUrl = musicPath ? urlMap.get(musicPath) : undefined;
 
     return {
       clip,
       signedUrl: videoUrl,
       thumbSignedUrl: thumbUrl,
+      voiceoverSignedUrl: voiceoverUrl,
+      musicSignedUrl: musicUrl,
     };
   });
 }
@@ -769,6 +818,9 @@ export async function addClipRow(params: {
   storagePath: string;
   durationSec?: number;
   position: number;
+  source?: 'camera' | 'gallery';
+  overlays?: ClipOverlays | null;
+  musicTrackId?: string | null;
 }): Promise<Clip> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) raise('Not signed in.');
@@ -781,12 +833,124 @@ export async function addClipRow(params: {
       storage_path: params.storagePath,
       duration_sec: params.durationSec ?? null,
       position: params.position,
+      source: params.source ?? 'camera',
+      overlays: (params.overlays ?? null) as any,
+      music_track_id: params.musicTrackId ?? null,
     })
     .select()
     .single();
 
   if (error) raise(error.message);
   return data;
+}
+
+export async function updateClipEdits(
+  clipId: string,
+  params: {
+    overlays?: ClipOverlays;
+    musicTrackId?: string | null;
+  },
+): Promise<void> {
+  const updates: { overlays?: Json; music_track_id?: string | null } = {};
+  if (params.overlays !== undefined) {
+    updates.overlays = params.overlays as unknown as Json;
+  }
+  if (params.musicTrackId !== undefined) {
+    updates.music_track_id = params.musicTrackId;
+  }
+
+  const { error } = await supabase
+    .from('clips')
+    .update(updates)
+    .eq('id', clipId);
+
+  if (error) raise(error.message);
+}
+
+export async function getMusicTracks(): Promise<MusicTrack[]> {
+  let tracks: MusicTrack[] = DEFAULT_MUSIC_TRACKS;
+  try {
+    const { data, error } = await supabase
+      .from('music_tracks')
+      .select('*')
+      .order('title', { ascending: true });
+
+    if (!error && data && data.length > 0) {
+      tracks = data as MusicTrack[];
+    } else {
+      // Table empty -> attempt seeding
+      try {
+        await supabase.from('music_tracks').upsert(
+          DEFAULT_MUSIC_TRACKS.map((t) => ({
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            license: t.license,
+            storage_path: t.storage_path,
+            duration_sec: t.duration_sec,
+            mood: t.mood,
+          })),
+        );
+      } catch {
+        // Ignore seeding error if RLS or offline
+      }
+    }
+  } catch {
+    // Fall back to default tracks
+  }
+
+  // Sign available music storage paths
+  try {
+    const paths = tracks.map((t) => t.storage_path).filter(Boolean);
+    if (paths.length > 0) {
+      const { data } = await supabase.storage.from('clips').createSignedUrls(paths, 3600);
+      if (data) {
+        const map = new Map<string, string>();
+        data.forEach((item) => {
+          if (item.path && item.signedUrl) map.set(item.path, item.signedUrl);
+        });
+        tracks = tracks.map((t) => ({
+          ...t,
+          signedUrl: map.get(t.storage_path),
+        }));
+      }
+    }
+  } catch {
+    // Gracefully ignore missing files in storage
+  }
+
+  return tracks;
+}
+
+export async function uploadVoiceoverAudio(
+  groupId: string,
+  pickId: string,
+  clipId: string,
+  localAudioUri: string,
+): Promise<string> {
+  const storagePath = `${groupId}/${pickId}/${clipId}_vo.m4a`;
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const token = session?.access_token || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+  const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
+  const uploadUrl = `${supabaseUrl}/storage/v1/object/clips/${storagePath}`;
+
+  const result = await LegacyFileSystem.uploadAsync(uploadUrl, localAudioUri, {
+    httpMethod: 'POST',
+    uploadType: LegacyFileSystem.FileSystemUploadType.BINARY_CONTENT,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
+      'Content-Type': 'audio/m4a',
+      'x-upsert': 'true',
+    },
+  });
+
+  if (result.status < 200 || result.status >= 300) {
+    raise(`Voiceover upload failed (${result.status}): ${result.body}`);
+  }
+  return storagePath;
 }
 
 export async function deleteClip(clipId: string): Promise<void> {

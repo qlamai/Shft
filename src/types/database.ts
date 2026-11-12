@@ -52,9 +52,12 @@ export type Database = {
           created_at: string
           duration_sec: number | null
           id: string
+          music_track_id: string | null
+          overlays: Json
           pick_id: string
           position: number
           recorded_at: string
+          source: 'camera' | 'gallery'
           storage_path: string
           user_id: string
         }
@@ -62,9 +65,12 @@ export type Database = {
           created_at?: string
           duration_sec?: number | null
           id?: string
+          music_track_id?: string | null
+          overlays?: Json
           pick_id: string
           position: number
           recorded_at?: string
+          source?: 'camera' | 'gallery'
           storage_path: string
           user_id: string
         }
@@ -72,9 +78,12 @@ export type Database = {
           created_at?: string
           duration_sec?: number | null
           id?: string
+          music_track_id?: string | null
+          overlays?: Json
           pick_id?: string
           position?: number
           recorded_at?: string
+          source?: 'camera' | 'gallery'
           storage_path?: string
           user_id?: string
         }
@@ -249,6 +258,36 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      music_tracks: {
+        Row: {
+          artist: string
+          duration_sec: number
+          id: string
+          license: string
+          mood: string | null
+          storage_path: string
+          title: string
+        }
+        Insert: {
+          artist: string
+          duration_sec: number
+          id: string
+          license: string
+          mood?: string | null
+          storage_path: string
+          title: string
+        }
+        Update: {
+          artist?: string
+          duration_sec?: number
+          id?: string
+          license?: string
+          mood?: string | null
+          storage_path?: string
+          title?: string
+        }
+        Relationships: []
       }
       profiles: {
         Row: {

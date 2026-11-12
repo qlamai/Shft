@@ -25,6 +25,27 @@ export interface VlogRecord {
   duration_sec: number | null;
 }
 
+export interface OverlayItem {
+  id: string;
+  type: 'text' | 'detail';
+  text: string;
+  style?: 'caption' | 'title';
+  x: number;
+  y: number;
+  scale?: number;
+  rotation?: number;
+  detailType?: 'time' | 'day' | 'place';
+}
+
+export interface ClipOverlays {
+  filter?: 'natural' | 'warm' | 'mono';
+  items?: OverlayItem[];
+  voiceoverPath?: string | null;
+  musicStartSec?: number;
+  musicVolume?: number;
+  originalVolume?: number;
+}
+
 export interface ClipRecord {
   id: string;
   pick_id: string;
@@ -33,6 +54,19 @@ export interface ClipRecord {
   duration_sec: number | null;
   position: number;
   recorded_at: string;
+  overlays?: ClipOverlays | null;
+  source?: 'camera' | 'gallery' | null;
+  music_track_id?: string | null;
+}
+
+export interface MusicTrackRecord {
+  id: string;
+  title: string;
+  artist: string;
+  license: string;
+  storage_path: string;
+  duration_sec: number;
+  mood: string | null;
 }
 
 export const supabase = createClient(
@@ -45,4 +79,3 @@ export const supabase = createClient(
     },
   }
 );
-
