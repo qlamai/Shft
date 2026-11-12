@@ -26,16 +26,18 @@ import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 
+import { useQuery } from '@tanstack/react-query';
 import { useMyProfile } from '@/hooks/useProfile';
 import {
   useMyGroups,
   useCreateGroup,
   useGroupMembers,
   useGroupLatestVlogStatus,
+  useHostPick,
 } from '@/hooks/useGroups';
 import { useGroupToday } from '@/hooks/useVlogs';
 import { useGetBlocked } from '@/hooks/useSocial';
-import { getGroupToday, type Group } from '@/lib/api';
+import { getGroupToday, getOnThisDay, type Group } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import { useAppStore } from '@/store/useAppStore';
 import { Colors, Spacing, Radii } from '@/theme';
@@ -58,17 +60,90 @@ function GroupLiveHero({
   currentUserId,
   onPressFilm,
   onPressCard,
+  onHostPicked,
+  onHostPickError,
 }: {
   group: Group;
   currentUserId: string;
   onPressFilm: () => void;
   onPressCard: () => void;
+  onHostPicked: (memberName: string) => void;
+  onHostPickError: (msg: string) => void;
 }) {
   const { data: today } = useGroupToday(group.id);
   const { data: members } = useGroupMembers(group.id);
+  const hostPickMutation = useHostPick();
+  const hostSheetRef = useRef<BottomSheetModal>(null);
+
+  const isOwner = members?.find((m) => m.user_id === currentUserId)?.role === 'owner';
+
+  // Host picks mode: owner can choose today's filmmaker directly from Today screen
+  if (!today && group.pick_mode === 'host' && isOwner && members && members.length > 0) {
+    return (
+      <>
+        <View style={styles.hostCard}>
+          <View style={styles.hostCardText}>
+            <AppText variant="caption" color="secondary">
+              {group.name.toUpperCase()}
+            </AppText>
+            <AppText variant="headline">Choose who films today</AppText>
+          </View>
+          <PrimaryButton
+            label="Choose"
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              hostSheetRef.current?.present();
+            }}
+          />
+        </View>
+        <Sheet ref={hostSheetRef} snapPoints={['55%']}>
+          <View style={styles.hostSheetBody}>
+            <AppText variant="headline">Choose who films today in {group.name}</AppText>
+            <GroupedList style={styles.hostSheetList}>
+              {members.map((m, idx) => {
+                const name = m.profile?.name ?? 'Member';
+                return (
+                  <ListRow
+                    key={m.user_id}
+                    left={
+                      <Avatar
+                        uri={m.profile?.avatar_url ?? undefined}
+                        name={name}
+                        size={32}
+                      />
+                    }
+                    title={name}
+                    showChevron
+                    onPress={async () => {
+                      try {
+                        await hostPickMutation.mutateAsync({
+                          groupId: group.id,
+                          userId: m.user_id,
+                        });
+                        hostSheetRef.current?.dismiss();
+                        void Haptics.notificationAsync(
+                          Haptics.NotificationFeedbackType.Success,
+                        ).catch(() => {});
+                        onHostPicked(name);
+                      } catch (err: unknown) {
+                        onHostPickError(
+                          err instanceof Error ? err.message : 'Could not pick member.',
+                        );
+                      }
+                    }}
+                    isLast={idx === members.length - 1}
+                  />
+                );
+              })}
+            </GroupedList>
+          </View>
+        </Sheet>
+      </>
+    );
+  }
 
   // Only render if a pick exists for today and it's waiting/filming
-  if (!today || today.status === 'missed' || today.status === 'posted') {
+  if (!today || today.status === 'missed' || today.status === 'posted' || today.status === 'skipped') {
     return null;
   }
 
@@ -106,7 +181,7 @@ function GroupLiveHero({
 
         {/* Progress line */}
         <View style={styles.progressContainer}>
-          <SegmentedProgress total={10} filled={today.clip_count} />
+          <SegmentedProgress total={group.max_clips ?? 10} filled={today.clip_count} />
         </View>
 
         {/* Film button if it's my pick */}
@@ -301,10 +376,16 @@ export default function TodayScreen() {
       .toUpperCase();
   }, []);
 
+  const { data: onThisDayEntries, refetch: refetchOnThisDay } = useQuery({
+    queryKey: ['on-this-day'],
+    queryFn: getOnThisDay,
+    staleTime: 60 * 60 * 1000,
+  });
+
   const handleRefresh = async () => {
     setRefreshing(true);
     hasAutoOpenedRef.current = false;
-    await refetchGroups();
+    await Promise.all([refetchGroups(), refetchOnThisDay()]);
     setRefreshing(false);
   };
 
@@ -385,6 +466,8 @@ export default function TodayScreen() {
                   currentUserId={myProfile.id}
                   onPressFilm={() => router.push({ pathname: '/record/[groupId]', params: { groupId: group.id } })}
                   onPressCard={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
+                  onHostPicked={(name) => setToastMessage(`${name} chosen for today.`)}
+                  onHostPickError={(msg) => setToastMessage(msg)}
                 />
                 <GroupPostedHero
                   group={group}
@@ -455,6 +538,36 @@ export default function TodayScreen() {
               />
             </View>
           </View>
+        )}
+
+        {/* On This Day */}
+        {onThisDayEntries && onThisDayEntries.length > 0 && (
+          <GroupedList header="ON THIS DAY">
+            {onThisDayEntries.map((entry, idx) => {
+              const labelPrefix =
+                entry.label === 'week'
+                  ? 'One week ago today'
+                  : entry.label === 'month'
+                    ? 'One month ago today'
+                    : 'One year ago today';
+              return (
+                <ListRow
+                  key={entry.vlogId}
+                  title={`${labelPrefix} · ${entry.posterName}`}
+                  subtitle={entry.groupName}
+                  showChevron
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    router.push({
+                      pathname: '/vlog/[id]',
+                      params: { id: entry.vlogId },
+                    });
+                  }}
+                  isLast={idx === onThisDayEntries.length - 1}
+                />
+              );
+            })}
+          </GroupedList>
         )}
 
         <View style={{ height: Spacing.xxxl }} />
@@ -675,5 +788,23 @@ const styles = StyleSheet.create({
   },
   sheetFooter: {
     paddingTop: Spacing.s,
+  },
+  hostCard: {
+    backgroundColor: Colors.surface1,
+    borderRadius: Radii.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+    padding: Spacing.l,
+    gap: Spacing.m,
+  },
+  hostCardText: {
+    gap: Spacing.xs,
+  },
+  hostSheetBody: {
+    gap: Spacing.m,
+    paddingTop: Spacing.xs,
+  },
+  hostSheetList: {
+    marginHorizontal: 0,
   },
 });

@@ -14,6 +14,24 @@ export type Database = {
   }
   public: {
     Tables: {
+      badges: {
+        Row: {
+          code: string
+          description: string
+          title: string
+        }
+        Insert: {
+          code: string
+          description: string
+          title: string
+        }
+        Update: {
+          code?: string
+          description?: string
+          title?: string
+        }
+        Relationships: []
+      }
       blocks: {
         Row: {
           blocked_id: string
@@ -149,6 +167,7 @@ export type Database = {
           group_id: string
           id: string
           pick_date: string
+          reminded_at: string | null
           status: string
           user_id: string
         }
@@ -157,6 +176,7 @@ export type Database = {
           group_id: string
           id?: string
           pick_date: string
+          reminded_at?: string | null
           status?: string
           user_id: string
         }
@@ -165,6 +185,7 @@ export type Database = {
           group_id?: string
           id?: string
           pick_date?: string
+          reminded_at?: string | null
           status?: string
           user_id?: string
         }
@@ -185,22 +206,49 @@ export type Database = {
           },
         ]
       }
+      daily_prompts: {
+        Row: {
+          id: string
+          language: string
+          prompt_date: string
+          text: string
+        }
+        Insert: {
+          id?: string
+          language?: string
+          prompt_date: string
+          text: string
+        }
+        Update: {
+          id?: string
+          language?: string
+          prompt_date?: string
+          text?: string
+        }
+        Relationships: []
+      }
       group_members: {
         Row: {
           group_id: string
           joined_at: string
+          muted: boolean
+          reminders: boolean
           role: string
           user_id: string
         }
         Insert: {
           group_id: string
           joined_at?: string
+          muted?: boolean
+          reminders?: boolean
           role?: string
           user_id: string
         }
         Update: {
           group_id?: string
           joined_at?: string
+          muted?: boolean
+          reminders?: boolean
           role?: string
           user_id?: string
         }
@@ -221,33 +269,95 @@ export type Database = {
           },
         ]
       }
+      group_streaks: {
+        Row: {
+          best: number
+          current: number
+          freezes_left: number
+          group_id: string
+          last_posted_date: string | null
+          updated_at: string
+        }
+        Insert: {
+          best?: number
+          current?: number
+          freezes_left?: number
+          group_id: string
+          last_posted_date?: string | null
+          updated_at?: string
+        }
+        Update: {
+          best?: number
+          current?: number
+          freezes_left?: number
+          group_id?: string
+          last_posted_date?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_streaks_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: true
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       groups: {
         Row: {
+          clip_seconds: number
           color: string
           created_at: string
           created_by: string | null
+          deadline_hour: number
           emoji: string | null
+          host_prompted_date: string | null
           id: string
           invite_code: string
+          invite_policy: string
+          max_clips: number
           name: string
+          pick_hour: number
+          pick_mode: string
+          skips_per_week: number
+          timezone: string
         }
         Insert: {
+          clip_seconds?: number
           color?: string
           created_at?: string
           created_by?: string | null
+          deadline_hour?: number
           emoji?: string | null
+          host_prompted_date?: string | null
           id?: string
           invite_code?: string
+          invite_policy?: string
+          max_clips?: number
           name: string
+          pick_hour?: number
+          pick_mode?: string
+          skips_per_week?: number
+          timezone?: string
         }
         Update: {
+          clip_seconds?: number
           color?: string
           created_at?: string
           created_by?: string | null
+          deadline_hour?: number
           emoji?: string | null
+          host_prompted_date?: string | null
           id?: string
           invite_code?: string
+          invite_policy?: string
+          max_clips?: number
           name?: string
+          pick_hour?: number
+          pick_mode?: string
+          skips_per_week?: number
+          timezone?: string
         }
         Relationships: [
           {
@@ -434,6 +544,85 @@ export type Database = {
           },
         ]
       }
+      skips: {
+        Row: {
+          created_at: string
+          id: string
+          pick_id: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          pick_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          pick_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "skips_pick_id_fkey"
+            columns: ["pick_id"]
+            isOneToOne: false
+            referencedRelation: "daily_picks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "skips_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      user_badges: {
+        Row: {
+          badge_code: string
+          earned_at: string
+          group_id: string
+          user_id: string
+        }
+        Insert: {
+          badge_code: string
+          earned_at?: string
+          group_id: string
+          user_id: string
+        }
+        Update: {
+          badge_code?: string
+          earned_at?: string
+          group_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "user_badges_badge_code_fkey"
+            columns: ["badge_code"]
+            isOneToOne: false
+            referencedRelation: "badges"
+            referencedColumns: ["code"]
+          },
+          {
+            foreignKeyName: "user_badges_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "user_badges_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       vlog_views: {
         Row: {
           user_id: string
@@ -585,13 +774,22 @@ export type Database = {
       create_group: {
         Args: { p_color?: string; p_emoji?: string; p_name: string }
         Returns: {
+          clip_seconds: number
           color: string
           created_at: string
           created_by: string | null
+          deadline_hour: number
           emoji: string | null
+          host_prompted_date: string | null
           id: string
           invite_code: string
+          invite_policy: string
+          max_clips: number
           name: string
+          pick_hour: number
+          pick_mode: string
+          skips_per_week: number
+          timezone: string
         }
         SetofOptions: {
           from: "*"
@@ -610,11 +808,19 @@ export type Database = {
           status: string
         }[]
       }
+      host_pick: {
+        Args: { p_group_id: string; p_user_id: string }
+        Returns: string
+      }
       is_member: { Args: { g: string }; Returns: boolean }
       join_group: { Args: { p_code: string }; Returns: string }
       post_vlog: {
         Args: { p_caption?: string; p_pick_id: string }
         Returns: string
+      }
+      skip_turn: {
+        Args: { p_pick_id: string }
+        Returns: string | null
       }
       username_available: { Args: { p_username: string }; Returns: boolean }
     }

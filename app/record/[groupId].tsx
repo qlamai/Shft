@@ -48,16 +48,25 @@ import { ClipOverlayView } from '@/components/ClipOverlayView';
 import { Haptics } from '@/lib/haptics';
 
 import { useMyProfile } from '@/hooks/useProfile';
+import { useGroup } from '@/hooks/useGroups';
 import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
 import { useAppStore } from '@/store/useAppStore';
-import { postVlog, notifyVlogPosted, deleteClip, uploadVoiceoverAudio } from '@/lib/api';
+import {
+  postVlog,
+  notifyVlogPosted,
+  deleteClip,
+  uploadVoiceoverAudio,
+  skipTurn,
+  notifyPicked,
+  getRemainingSkips,
+  getTodayDailyPromptText,
+} from '@/lib/api';
+import { getTodayPrompt } from '@/lib/prompts';
 import { track } from '@/lib/analytics';
 import { Colors, Spacing, Radii } from '@/theme';
 import type { ClipOverlays } from '@/types/creative';
 
-const MAX_CLIPS = 10;
-const MAX_DURATION_SEC = 10;
 // Safe detection for standalone dev builds vs Expo Go; CameraView guarantees 100% Expo Go stability
 const IS_STANDALONE_BUILD = Constants.appOwnership !== 'expo';
 
@@ -169,8 +178,12 @@ export default function RecordScreen() {
   const id = groupId ?? '';
 
   const { data: myProfile } = useMyProfile();
+  const { data: group } = useGroup(id);
   const { data: today, isLoading: todayLoading } = useGroupToday(id);
   const pickId = today?.pick_id ?? '';
+
+  const MAX_CLIPS = group?.max_clips ?? 10;
+  const MAX_DURATION_SEC = group?.clip_seconds ?? 10;
 
   const { data: dbClips, refetch: refetchClips } = useVlogClips(pickId);
   const queue = useUploadStore((state) => state.queue);
@@ -209,8 +222,13 @@ export default function RecordScreen() {
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isPosting, setIsPosting] = useState(false);
+  const [promptDismissed, setPromptDismissed] = useState(false);
+  const [promptText, setPromptText] = useState<string>(() => getTodayPrompt().en);
+  const [remainingSkips, setRemainingSkips] = useState<number | null>(null);
+  const [isSkipping, setIsSkipping] = useState(false);
 
   const deleteSheetRef = useRef<BottomSheetModal>(null);
+  const passSheetRef = useRef<BottomSheetModal>(null);
   const guidelinesSheetRef = useRef<BottomSheetModal>(null);
   const guidelinesAgreed = useAppStore((state) => state.guidelinesAgreed);
   const setGuidelinesAgreed = useAppStore((state) => state.setGuidelinesAgreed);
@@ -277,6 +295,21 @@ export default function RecordScreen() {
   const animatedProgressRingStyle = useAnimatedStyle(() => ({
     width: `${recordProgress.value * 100}%`,
   }));
+
+  // Load today's DB prompt (falls back to local 365-prompt bank) and remaining weekly passes
+  useEffect(() => {
+    void getTodayDailyPromptText('en', group?.timezone ?? 'Asia/Kolkata').then(
+      (text) => {
+        if (text) setPromptText(text);
+      },
+    );
+  }, [group?.timezone]);
+
+  useEffect(() => {
+    if (!id) return;
+    const skipsPerWeek = group?.skips_per_week ?? 1;
+    void getRemainingSkips(id, skipsPerWeek).then(setRemainingSkips);
+  }, [id, group?.skips_per_week]);
 
   // Clean up recording timer on unmount
   useEffect(() => {
@@ -407,7 +440,7 @@ export default function RecordScreen() {
 
   const handlePressIn = () => {
     if (totalClipCount >= MAX_CLIPS || queuedClipsForPick.length >= MAX_CLIPS) {
-      setToastMessage('Max 10 clips reached.');
+      setToastMessage(`Max ${MAX_CLIPS} clips reached.`);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       return;
     }
@@ -444,7 +477,7 @@ export default function RecordScreen() {
   const handleClipRecorded = async (videoUri: string) => {
     isRecordingStartingRef.current = false;
     if (totalClipCount >= MAX_CLIPS || queuedClipsForPick.length >= MAX_CLIPS) {
-      setToastMessage('Max 10 clips reached.');
+      setToastMessage(`Max ${MAX_CLIPS} clips reached.`);
       return;
     }
 
@@ -495,7 +528,7 @@ export default function RecordScreen() {
 
   const handlePickFromGallery = async () => {
     if (totalClipCount >= MAX_CLIPS || queuedClipsForPick.length >= MAX_CLIPS) {
-      setToastMessage('Max 10 moments reached.');
+      setToastMessage(`Max ${MAX_CLIPS} moments reached.`);
       return;
     }
 
@@ -509,7 +542,7 @@ export default function RecordScreen() {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['videos'],
         allowsEditing: true,
-        videoMaxDuration: 10,
+        videoMaxDuration: MAX_DURATION_SEC,
         quality: 1,
         // iOS: compress gallery video to 720p before reading so we stay under the 50 MB bucket limit
         videoQuality: ImagePicker.UIImagePickerControllerQualityType.Medium,
@@ -533,14 +566,14 @@ export default function RecordScreen() {
         // Non-fatal: proceed if size check fails
       }
 
-      // Enforce 10-second limit if the OS picker did not trim
+      // Enforce group clip_seconds limit if the OS picker did not trim
       const rawSec = asset.duration
         ? asset.duration > 1000
           ? asset.duration / 1000
           : asset.duration
         : 0;
-      if (rawSec > 10.9) {
-        setToastMessage('Only clips up to 10 seconds can be added.');
+      if (rawSec > MAX_DURATION_SEC + 0.9) {
+        setToastMessage(`Only clips up to ${MAX_DURATION_SEC} seconds can be added.`);
         return;
       }
 
@@ -578,7 +611,10 @@ export default function RecordScreen() {
         return;
       }
 
-      const duration = rawSec > 0 ? Math.min(10, Math.max(1, Math.round(rawSec))) : 10;
+      const duration =
+        rawSec > 0
+          ? Math.min(MAX_DURATION_SEC, Math.max(1, Math.round(rawSec)))
+          : MAX_DURATION_SEC;
 
       const thumb = await VideoThumbnails.getThumbnailAsync(asset.uri, {
         time: 0,
@@ -965,6 +1001,26 @@ export default function RecordScreen() {
                   </AppText>
                 </IconButton>
               </View>
+
+              {/* Daily Prompt Pill — dismissible */}
+              {!promptDismissed && (
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setPromptDismissed(true);
+                  }}
+                  style={styles.promptPill}
+                >
+                  <AppText
+                    variant="footnote"
+                    color="secondary"
+                    numberOfLines={1}
+                    style={styles.promptPillText}
+                  >
+                    {promptText}
+                  </AppText>
+                </Pressable>
+              )}
             </View>
 
             {/* Right Controls: Flip, Timer & Gallery */}
@@ -1021,9 +1077,9 @@ export default function RecordScreen() {
             <View style={styles.bottomControls}>
               <AppText variant="caption" style={styles.holdText}>
                 {totalClipCount >= MAX_CLIPS
-                  ? '10 moments filmed'
+                  ? `${MAX_CLIPS} moments filmed`
                   : isRecording
-                  ? `0:0${Math.floor(recordDuration)} / 0:10`
+                  ? `0:${String(Math.floor(recordDuration)).padStart(2, '0')} / 0:${String(MAX_DURATION_SEC).padStart(2, '0')}`
                   : 'Hold to film'}
               </AppText>
 
@@ -1102,6 +1158,20 @@ export default function RecordScreen() {
                   ) : null}
                 </View>
               </View>
+
+              {totalClipCount === 0 &&
+                !isRecording &&
+                (group?.skips_per_week ?? 1) > 0 &&
+                (remainingSkips === null || remainingSkips > 0) && (
+                  <TextButton
+                    label={`Pass my turn · ${remainingSkips ?? group?.skips_per_week ?? 1} left this week`}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      passSheetRef.current?.present();
+                    }}
+                    style={styles.passTurnBtn}
+                  />
+                )}
             </View>
           </SafeAreaView>
         </View>
@@ -1139,6 +1209,52 @@ export default function RecordScreen() {
         onClose={() => setEditingClip(null)}
         onSave={handleSaveClipEdits}
       />
+
+      {/* ─── PASS MY TURN SHEET ────────────────────────────────────────── */}
+      <Sheet ref={passSheetRef} snapPoints={['40%']}>
+        <View style={styles.sheetContainer}>
+          <AppText variant="headline">Pass your turn?</AppText>
+          <AppText variant="subhead" color="secondary">
+            Your turn passes to whoever has waited longest. You have{' '}
+            {remainingSkips ?? group?.skips_per_week ?? 1}{' '}
+            {(remainingSkips ?? 1) === 1 ? 'pass' : 'passes'} left this week.
+          </AppText>
+          <View style={styles.sheetActions}>
+            <PrimaryButton
+              label="Keep filming"
+              onPress={() => passSheetRef.current?.dismiss()}
+            />
+            <TextButton
+              label={isSkipping ? 'Passing…' : 'Pass my turn'}
+              disabled={isSkipping}
+              onPress={async () => {
+                if (!pickId) return;
+                setIsSkipping(true);
+                try {
+                  const nextUser = await skipTurn(pickId);
+                  passSheetRef.current?.dismiss();
+                  if (nextUser) {
+                    void notifyPicked(pickId, myProfile?.id);
+                    setToastMessage('Turn passed.');
+                  } else {
+                    setToastMessage('Nobody left to pass to — today is a rest day.');
+                  }
+                  setTimeout(() => {
+                    router.replace('/(tabs)');
+                  }, 1100);
+                } catch (err: unknown) {
+                  passSheetRef.current?.dismiss();
+                  setToastMessage(
+                    err instanceof Error ? err.message : 'Could not pass turn.',
+                  );
+                } finally {
+                  setIsSkipping(false);
+                }
+              }}
+            />
+          </View>
+        </View>
+      </Sheet>
 
       {/* ─── DELETE CLIP CONFIRMATION SHEET ──────────────────────────────── */}
       <Sheet ref={deleteSheetRef} snapPoints={['35%']}>
@@ -1472,5 +1588,20 @@ const styles = StyleSheet.create({
   sheetActions: {
     gap: Spacing.m,
     alignItems: 'center',
+  },
+  promptPill: {
+    alignSelf: 'center',
+    backgroundColor: 'rgba(28,28,30,0.8)',
+    borderRadius: Radii.pill,
+    paddingHorizontal: Spacing.m,
+    paddingVertical: Spacing.xs,
+    maxWidth: 300,
+    marginTop: Spacing.xs,
+  },
+  promptPillText: {
+    textAlign: 'center',
+  },
+  passTurnBtn: {
+    marginTop: Spacing.xs,
   },
 });

@@ -8,6 +8,12 @@ import {
   leaveGroup,
   getGroupDays,
   getGroupLatestVlogStatus,
+  getGroupStreak,
+  wasYesterdayMissed,
+  updateGroupSettings,
+  updateMyGroupMembership,
+  hostPick,
+  type GroupSettings,
 } from '@/lib/api';
 
 export const groupKeys = {
@@ -17,6 +23,8 @@ export const groupKeys = {
   members: (id: string) => ['groups', id, 'members'] as const,
   days: (id: string, page: number) => ['groups', id, 'days', page] as const,
   latestStatus: (id: string) => ['groups', id, 'latest-status'] as const,
+  streak: (id: string) => ['groups', id, 'streak'] as const,
+  yesterdayMissed: (id: string) => ['groups', id, 'yesterday-missed'] as const,
 };
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
@@ -91,6 +99,67 @@ export function useLeaveGroup() {
     onSuccess: (_data, groupId) => {
       void qc.invalidateQueries({ queryKey: groupKeys.mine });
       qc.removeQueries({ queryKey: groupKeys.detail(groupId) });
+    },
+  });
+}
+
+export function useGroupStreak(groupId: string) {
+  return useQuery({
+    queryKey: groupKeys.streak(groupId),
+    queryFn: () => getGroupStreak(groupId),
+    enabled: !!groupId,
+  });
+}
+
+export function useYesterdayMissed(groupId: string, timezone?: string) {
+  return useQuery({
+    queryKey: groupKeys.yesterdayMissed(groupId),
+    queryFn: () => wasYesterdayMissed(groupId, timezone),
+    enabled: !!groupId,
+  });
+}
+
+export function useUpdateGroupSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      groupId,
+      settings,
+    }: {
+      groupId: string;
+      settings: Partial<GroupSettings>;
+    }) => updateGroupSettings(groupId, settings),
+    onSuccess: (_data, { groupId }) => {
+      void qc.invalidateQueries({ queryKey: groupKeys.detail(groupId) });
+      void qc.invalidateQueries({ queryKey: groupKeys.mine });
+    },
+  });
+}
+
+export function useUpdateMyMembership() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      groupId,
+      updates,
+    }: {
+      groupId: string;
+      updates: { muted?: boolean; reminders?: boolean };
+    }) => updateMyGroupMembership(groupId, updates),
+    onSuccess: (_data, { groupId }) => {
+      void qc.invalidateQueries({ queryKey: groupKeys.members(groupId) });
+    },
+  });
+}
+
+export function useHostPick() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ groupId, userId }: { groupId: string; userId: string }) =>
+      hostPick(groupId, userId),
+    onSuccess: (_pickId, { groupId }) => {
+      void qc.invalidateQueries({ queryKey: ['vlogs', 'today', groupId] });
+      void qc.invalidateQueries({ queryKey: groupKeys.detail(groupId) });
     },
   });
 }

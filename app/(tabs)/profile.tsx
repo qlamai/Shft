@@ -8,13 +8,19 @@ import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
 import { GroupedList, ListRow } from '@/components/GroupedList';
 import { Skeleton } from '@/components/Skeleton';
+import { useQuery } from '@tanstack/react-query';
 import { useMyProfile } from '@/hooks/useProfile';
+import { getMyBadges } from '@/lib/api';
 import { supabase } from '@/lib/supabase';
 import { Colors, Spacing } from '@/theme';
 
 export default function ProfileScreen() {
   const router = useRouter();
   const { data: profile, isLoading } = useMyProfile();
+  const { data: badges } = useQuery({
+    queryKey: ['my-badges'],
+    queryFn: getMyBadges,
+  });
 
   const handleLogout = async () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
@@ -81,6 +87,26 @@ export default function ProfileScreen() {
             isLast
           />
         </GroupedList>
+
+        {/* Milestones (plain-text inset grouped list) */}
+        {badges && badges.length > 0 && (
+          <GroupedList header="MILESTONES">
+            {badges.map((ub, i) => {
+              const dateStr = new Date(ub.earned_at).toLocaleDateString('en-IN', {
+                day: 'numeric',
+                month: 'short',
+              });
+              const label = `${ub.badge?.title ?? ub.badge_code} · ${dateStr}`;
+              return (
+                <ListRow
+                  key={`${ub.badge_code}-${ub.group_id}`}
+                  title={label}
+                  isLast={i === badges.length - 1}
+                />
+              );
+            })}
+          </GroupedList>
+        )}
 
         {/* Developer Group */}
         <GroupedList header="Developer">

@@ -16,7 +16,7 @@ import { Toast } from '@/components/Toast';
 import { PreparingVideoModal } from '@/components/PreparingVideoModal';
 import { Haptics } from '@/lib/haptics';
 import { useVlog, useVlogClips } from '@/hooks/useVlogs';
-import { useGroup } from '@/hooks/useGroups';
+import { useGroup, useGroupStreak } from '@/hooks/useGroups';
 import { useShareVlog } from '@/hooks/useShareVlog';
 import { Colors, Spacing } from '@/theme';
 
@@ -84,7 +84,18 @@ export default function PostedScreen() {
 
   const { data: vlog } = useVlog(vlogId ?? '');
   const { data: group } = useGroup(vlog?.group_id ?? '');
+  const { data: streak } = useGroupStreak(vlog?.group_id ?? '');
   const { data: clips } = useVlogClips(vlog?.pick_id ?? '');
+
+  const MILESTONE_DAYS = [7, 30, 100, 365];
+  const streakCurrent = streak?.current ?? 0;
+  const isMilestone = MILESTONE_DAYS.includes(streakCurrent);
+
+  useEffect(() => {
+    if (isMilestone) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }
+  }, [isMilestone]);
 
   const {
     isPreparing,
@@ -121,7 +132,13 @@ export default function PostedScreen() {
           </AppText>
           <AppText variant="footnote" color="secondary" style={styles.footnote}>
             {momentsText} · {durationText}
+            {streakCurrent > 0 ? ` · Day ${streakCurrent}` : ''}
           </AppText>
+          {isMilestone && (
+            <AppText variant="footnote" color="secondary" style={styles.milestoneLine}>
+              Day {streakCurrent}.
+            </AppText>
+          )}
         </View>
       </View>
 
@@ -218,6 +235,10 @@ const styles = StyleSheet.create({
   footnote: {
     textAlign: 'center',
     opacity: 0.8,
+  },
+  milestoneLine: {
+    textAlign: 'center',
+    marginTop: Spacing.xs,
   },
   bottomBlock: {
     width: '100%',

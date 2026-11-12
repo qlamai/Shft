@@ -26,12 +26,22 @@ import { EmptyState } from '@/components/EmptyState';
 import { Skeleton } from '@/components/Skeleton';
 import { LiveDot } from '@/components/LiveDot';
 import { InviteSheet } from '@/components/InviteSheet';
+import { Sheet } from '@/components/Sheet';
+import { PrimaryButton } from '@/components/PrimaryButton';
 import { Toast } from '@/components/Toast';
 import { ReportSheet, ReportTarget } from '@/components/ReportSheet';
 import { ModerationActionSheet, ModerationTarget } from '@/components/ModerationActionSheet';
 import { Haptics } from '@/lib/haptics';
 
-import { useGroup, useGroupMembers, useGroupDays } from '@/hooks/useGroups';
+import {
+  useGroup,
+  useGroupMembers,
+  useGroupDays,
+  useGroupStreak,
+  useYesterdayMissed,
+  useHostPick,
+} from '@/hooks/useGroups';
+import { useGroupToday } from '@/hooks/useVlogs';
 import { useGetBlocked, useBlockUser } from '@/hooks/useSocial';
 import { useMyProfile } from '@/hooks/useProfile';
 import { Colors, Spacing, Radii } from '@/theme';
@@ -147,6 +157,10 @@ export default function GroupScreen() {
   const { data: myProfile } = useMyProfile();
   const { data: group, isLoading: groupLoading } = useGroup(groupId);
   const { data: members, isLoading: membersLoading } = useGroupMembers(groupId);
+  const { data: streak } = useGroupStreak(groupId);
+  const { data: yesterdayMissed } = useYesterdayMissed(groupId, group?.timezone);
+  const { data: today } = useGroupToday(groupId);
+  const hostPickMutation = useHostPick();
 
   const [page, setPage] = useState(0);
   const { data: rawDays, isLoading: daysLoading, isError: daysError, refetch: refetchDays } = useGroupDays(groupId, page);
@@ -162,6 +176,7 @@ export default function GroupScreen() {
   const [activeTab, setActiveTab] = useState<TabSelection>('days');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const inviteSheetRef = useRef<BottomSheetModal>(null);
+  const hostPickSheetRef = useRef<BottomSheetModal>(null);
   const moderationSheetRef = useRef<BottomSheetModal>(null);
   const reportSheetRef = useRef<BottomSheetModal>(null);
 
@@ -193,6 +208,19 @@ export default function GroupScreen() {
 
   const memberCount = members?.length ?? 0;
   const unfilmedCount = Math.max(1, memberCount > 1 ? memberCount - 1 : 1);
+  const isOwner = members?.find((m) => m.user_id === myProfile?.id)?.role === 'owner';
+  const showHostPickBanner = group?.pick_mode === 'host' && isOwner && !today;
+
+  const handleHostSelectMember = async (targetUserId: string, targetName: string) => {
+    try {
+      await hostPickMutation.mutateAsync({ groupId, userId: targetUserId });
+      hostPickSheetRef.current?.dismiss();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setToastMessage(`${targetName} chosen for today.`);
+    } catch (err: unknown) {
+      setToastMessage(err instanceof Error ? err.message : 'Could not pick member.');
+    }
+  };
 
   const handleOpenSettings = () => {
     router.push({
@@ -240,6 +268,7 @@ export default function GroupScreen() {
 
           <AppText variant="subhead" color="secondary" style={styles.memberCount}>
             {memberCount} {memberCount === 1 ? 'member' : 'members'}
+            {streak && streak.current > 0 ? ` · Day ${streak.current}` : ''}
           </AppText>
 
           {/* Overlapping Avatars */}
@@ -270,6 +299,34 @@ export default function GroupScreen() {
             )}
           </View>
         </View>
+
+        {/* Streak Freeze Notice */}
+        {yesterdayMissed && streak && streak.current > 0 && (
+          <View style={styles.freezeBanner}>
+            <AppText variant="footnote" color="secondary">
+              Yesterday was missed. The streak is safe this week.
+            </AppText>
+          </View>
+        )}
+
+        {/* Host Pick Prompt (host mode, owner only, no pick yet today) */}
+        {showHostPickBanner && (
+          <View style={styles.hostPickCard}>
+            <View style={styles.hostPickTextCol}>
+              <AppText variant="headline">Choose who films today</AppText>
+              <AppText variant="footnote" color="secondary">
+                Host picks mode is on for this group.
+              </AppText>
+            </View>
+            <PrimaryButton
+              label="Choose"
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                hostPickSheetRef.current?.present();
+              }}
+            />
+          </View>
+        )}
 
         {/* Status Card */}
         <View style={styles.statusCard}>
@@ -501,6 +558,39 @@ export default function GroupScreen() {
         <View style={{ height: Spacing.xxxl }} />
       </ScrollView>
 
+      {/* Host Pick Member Sheet */}
+      <Sheet ref={hostPickSheetRef} snapPoints={['55%']}>
+        <View style={styles.hostSheetBody}>
+          <AppText variant="headline" style={styles.hostSheetTitle}>
+            Choose who films today
+          </AppText>
+          <GroupedList style={styles.hostSheetList}>
+            {(members ?? []).map((m, idx) => {
+              const name = m.profile?.name ?? 'Member';
+              return (
+                <ListRow
+                  key={m.user_id}
+                  left={
+                    <Avatar
+                      uri={m.profile?.avatar_url ?? undefined}
+                      name={name}
+                      size={32}
+                    />
+                  }
+                  title={name}
+                  subtitle={m.profile?.username ? `@${m.profile.username}` : undefined}
+                  showChevron
+                  onPress={() => {
+                    void handleHostSelectMember(m.user_id, name);
+                  }}
+                  isLast={idx === (members?.length ?? 0) - 1}
+                />
+              );
+            })}
+          </GroupedList>
+        </View>
+      </Sheet>
+
       {/* Invite Sheet */}
       {group && (
         <InviteSheet
@@ -712,5 +802,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: Spacing.xl,
     gap: Spacing.s,
+  },
+  freezeBanner: {
+    backgroundColor: Colors.surface1,
+    borderRadius: Radii.button,
+    paddingHorizontal: Spacing.m,
+    paddingVertical: Spacing.s,
+  },
+  hostPickCard: {
+    backgroundColor: Colors.surface1,
+    borderRadius: Radii.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Colors.hairline,
+    padding: Spacing.l,
+    gap: Spacing.m,
+  },
+  hostPickTextCol: {
+    gap: Spacing.xs,
+  },
+  hostSheetBody: {
+    gap: Spacing.m,
+  },
+  hostSheetTitle: {
+    paddingTop: Spacing.xs,
+  },
+  hostSheetList: {
+    marginHorizontal: 0,
   },
 });

@@ -6,10 +6,11 @@ import {
   View,
   StyleSheet,
   AccessibilityInfo,
-  ActivityIndicator,
+  Pressable,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { BottomSheetModal } from '@gorhom/bottom-sheet';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -22,15 +23,23 @@ import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
+import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 import { track } from '@/lib/analytics';
+import { getTodayPrompt } from '@/lib/prompts';
+import {
+  skipTurn,
+  notifyPicked,
+  getRemainingSkips,
+  getTodayDailyPromptText,
+} from '@/lib/api';
 
 import { useMyProfile } from '@/hooks/useProfile';
 import { useDailyPick } from '@/hooks/useVlogs';
 import { useAppStore } from '@/store/useAppStore';
-import { Colors, Spacing } from '@/theme';
+import { Colors, Spacing, Radii } from '@/theme';
 
 export default function RevealScreen() {
   const router = useRouter();
@@ -44,6 +53,10 @@ export default function RevealScreen() {
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [reduceMotion, setReduceMotion] = useState(false);
+  const [remainingSkips, setRemainingSkips] = useState<number | null>(null);
+  const [isSkipping, setIsSkipping] = useState(false);
+  const [promptText, setPromptText] = useState<string>(() => getTodayPrompt().en);
+  const passSheetRef = useRef<BottomSheetModal>(null);
 
   // Mark pick as seen so it does not auto-open again
   useEffect(() => {
@@ -85,6 +98,44 @@ export default function RevealScreen() {
   }, [pick?.pick_date]);
 
   const overlineText = `${groupName.toUpperCase()} · ${dayOfWeek}`;
+
+  // Fetch DB daily prompt if present (fallback to local deterministic 365-prompt bank)
+  useEffect(() => {
+    const tz = pick?.groups?.timezone ?? 'Asia/Kolkata';
+    void getTodayDailyPromptText('en', tz).then((text) => {
+      if (text) setPromptText(text);
+    });
+  }, [pick?.groups?.timezone]);
+
+  // Compute remaining skips this week when it is the user's turn
+  useEffect(() => {
+    if (!isMe || !pick?.group_id) return;
+    const skipsPerWeek = pick.groups?.skips_per_week ?? 1;
+    void getRemainingSkips(pick.group_id, skipsPerWeek).then(setRemainingSkips);
+  }, [isMe, pick?.group_id, pick?.groups?.skips_per_week]);
+
+  const handleConfirmPass = async () => {
+    if (!pick) return;
+    setIsSkipping(true);
+    try {
+      const nextUser = await skipTurn(pick.id);
+      passSheetRef.current?.dismiss();
+      if (nextUser) {
+        void notifyPicked(pick.id, myProfile?.id);
+        setToastMessage('Turn passed.');
+      } else {
+        setToastMessage('Nobody left to pass to — today is a rest day.');
+      }
+      setTimeout(() => {
+        router.replace('/(tabs)');
+      }, 1100);
+    } catch (err: unknown) {
+      passSheetRef.current?.dismiss();
+      setToastMessage(err instanceof Error ? err.message : 'Could not pass turn.');
+    } finally {
+      setIsSkipping(false);
+    }
+  };
 
   // Live countdown
   const [timeLeft, setTimeLeft] = useState('00:00:00');
@@ -253,6 +304,11 @@ export default function RevealScreen() {
               <AppText variant="footnote" color="secondary" style={styles.footnote}>
                 left to film your day
               </AppText>
+              <View style={styles.promptBox}>
+                <AppText variant="subhead" color="secondary" style={styles.promptText}>
+                  {promptText}
+                </AppText>
+              </View>
             </>
           ) : (
             <AppText variant="body" color="secondary" style={styles.otherNote}>
@@ -275,15 +331,18 @@ export default function RevealScreen() {
                 });
               }}
             />
-            <View style={styles.passButtonWrapper}>
-              <TextButton
-                label="Pass to someone else"
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setToastMessage('Pass feature coming in Stage 2.');
-                }}
-              />
-            </View>
+            {(pick.groups?.skips_per_week ?? 1) > 0 &&
+              (remainingSkips === null || remainingSkips > 0) && (
+              <View style={styles.passButtonWrapper}>
+                <TextButton
+                  label={`Pass my turn · ${remainingSkips ?? pick.groups?.skips_per_week ?? 1} left this week`}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    passSheetRef.current?.present();
+                  }}
+                />
+              </View>
+            )}
           </>
         ) : (
           <PrimaryButton
@@ -292,6 +351,28 @@ export default function RevealScreen() {
           />
         )}
       </Animated.View>
+
+      <Sheet ref={passSheetRef} snapPoints={['40%']}>
+        <View style={styles.passSheetBody}>
+          <AppText variant="headline">Pass your turn?</AppText>
+          <AppText variant="subhead" color="secondary" style={styles.passSheetText}>
+            Your turn passes to whoever has waited longest. You have{' '}
+            {remainingSkips ?? pick.groups?.skips_per_week ?? 1}{' '}
+            {(remainingSkips ?? 1) === 1 ? 'pass' : 'passes'} left this week.
+          </AppText>
+          <View style={styles.passSheetActions}>
+            <PrimaryButton
+              label="Keep my turn"
+              onPress={() => passSheetRef.current?.dismiss()}
+            />
+            <TextButton
+              label={isSkipping ? 'Passing…' : 'Pass my turn'}
+              onPress={handleConfirmPass}
+              disabled={isSkipping}
+            />
+          </View>
+        </View>
+      </Sheet>
 
       <Toast
         message={toastMessage ?? ''}
@@ -371,6 +452,29 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.m,
   },
   passButtonWrapper: {
+    marginTop: Spacing.s,
+    alignItems: 'center',
+  },
+  promptBox: {
+    marginTop: Spacing.xl,
+    backgroundColor: Colors.surface1,
+    borderRadius: Radii.pill,
+    paddingHorizontal: Spacing.l,
+    paddingVertical: Spacing.s,
+    maxWidth: 300,
+  },
+  promptText: {
+    textAlign: 'center',
+  },
+  passSheetBody: {
+    gap: Spacing.m,
+    paddingTop: Spacing.s,
+  },
+  passSheetText: {
+    lineHeight: 20,
+  },
+  passSheetActions: {
+    gap: Spacing.m,
     marginTop: Spacing.s,
     alignItems: 'center',
   },

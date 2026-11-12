@@ -1316,3 +1316,271 @@ export async function deleteAccount(): Promise<void> {
   await supabase.auth.signOut();
 }
 
+// =========================================================
+// STEP 13: HABIT SYSTEM (SETTINGS, PASSES, STREAKS, PROMPTS, MILESTONES, ON THIS DAY)
+// =========================================================
+
+export type GroupSettings = Pick<
+  Group,
+  | 'pick_hour'
+  | 'deadline_hour'
+  | 'clip_seconds'
+  | 'max_clips'
+  | 'skips_per_week'
+  | 'pick_mode'
+  | 'invite_policy'
+  | 'timezone'
+>;
+
+export async function updateGroupSettings(
+  groupId: string,
+  settings: Partial<GroupSettings>,
+): Promise<void> {
+  const { error } = await supabase
+    .from('groups')
+    .update(settings)
+    .eq('id', groupId);
+  if (error) raise(error.message);
+}
+
+export async function updateMyGroupMembership(
+  groupId: string,
+  updates: { muted?: boolean; reminders?: boolean },
+): Promise<void> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) raise('Not signed in.');
+
+  const { error } = await supabase
+    .from('group_members')
+    .update(updates)
+    .eq('group_id', groupId)
+    .eq('user_id', user.id);
+  if (error) raise(error.message);
+}
+
+export async function notifyPicked(
+  pickId: string,
+  passerUserId?: string,
+): Promise<void> {
+  try {
+    await supabase.functions.invoke('notify-picked', {
+      body: { pickId, passerUserId },
+    });
+  } catch (err) {
+    console.warn('[notifyPicked] error:', err);
+  }
+}
+
+/** Pass the current user's turn. Returns the new user UUID, or null if rest day. */
+export async function skipTurn(pickId: string): Promise<string | null> {
+  const { data, error } = await supabase.rpc('skip_turn', {
+    p_pick_id: pickId,
+  });
+  if (error) raise(error.message);
+  return (data as string | null) ?? null;
+}
+
+/** Host assigns today's pick to a group member when pick_mode === 'host'. */
+export async function hostPick(
+  groupId: string,
+  userId: string,
+): Promise<string> {
+  const { data, error } = await supabase.rpc('host_pick', {
+    p_group_id: groupId,
+    p_user_id: userId,
+  });
+  if (error) raise(error.message);
+  const pickId = data as string;
+  void notifyPicked(pickId);
+  return pickId;
+}
+
+/** Remaining skips this week for the current user in a specific group. */
+export async function getRemainingSkips(
+  groupId: string,
+  skipsPerWeek: number,
+): Promise<number> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return skipsPerWeek;
+
+  const sevenDaysAgo = new Date(
+    Date.now() - 7 * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  const { data, error } = await supabase
+    .from('skips')
+    .select('id, daily_picks!inner(group_id)')
+    .eq('user_id', user.id)
+    .eq('daily_picks.group_id', groupId)
+    .gte('created_at', sevenDaysAgo);
+
+  if (error) return skipsPerWeek;
+  const used = (data ?? []).length;
+  return Math.max(0, skipsPerWeek - used);
+}
+
+export type GroupStreak = Tables<'group_streaks'>;
+
+export async function getGroupStreak(
+  groupId: string,
+): Promise<GroupStreak | null> {
+  const { data, error } = await supabase
+    .from('group_streaks')
+    .select('*')
+    .eq('group_id', groupId)
+    .maybeSingle();
+  if (error) return null;
+  return data;
+}
+
+/** Returns true if yesterday's pick (in the group's timezone) had status 'missed'. */
+export async function wasYesterdayMissed(
+  groupId: string,
+  timezone = 'Asia/Kolkata',
+): Promise<boolean> {
+  try {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const yesterdayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone || 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(yesterday);
+
+    const { data, error } = await supabase
+      .from('daily_picks')
+      .select('status')
+      .eq('group_id', groupId)
+      .eq('pick_date', yesterdayStr)
+      .maybeSingle();
+
+    if (error || !data) return false;
+    return data.status === 'missed';
+  } catch {
+    return false;
+  }
+}
+
+export async function getTodayDailyPromptText(
+  language: 'en' | 'hi' = 'en',
+  timezone = 'Asia/Kolkata',
+): Promise<string | null> {
+  try {
+    const todayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone || 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
+    const { data } = await supabase
+      .from('daily_prompts')
+      .select('text')
+      .eq('prompt_date', todayStr)
+      .eq('language', language)
+      .maybeSingle();
+
+    return data?.text ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface UserBadgeWithDetails {
+  badge_code: string;
+  group_id: string;
+  earned_at: string;
+  badge: {
+    code: string;
+    title: string;
+    description: string;
+  } | null;
+}
+
+export async function getMyBadges(): Promise<UserBadgeWithDetails[]> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return [];
+
+  const { data, error } = await supabase
+    .from('user_badges')
+    .select(
+      'badge_code, group_id, earned_at, badge:badges(code, title, description)',
+    )
+    .eq('user_id', user.id)
+    .order('earned_at', { ascending: false });
+
+  if (error) return [];
+  return (data ?? []) as unknown as UserBadgeWithDetails[];
+}
+
+export interface OnThisDayEntry {
+  label: 'week' | 'month' | 'year';
+  vlogId: string;
+  groupId: string;
+  groupName: string;
+  posterName: string;
+}
+
+export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return [];
+
+  const now = new Date();
+  const formatLocal = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+
+  const oneWeekAgo = new Date(now);
+  oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+
+  const oneMonthAgo = new Date(now);
+  oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
+
+  const oneYearAgo = new Date(now);
+  oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+
+  const targets: Array<{ label: OnThisDayEntry['label']; dateStr: string }> = [
+    { label: 'week', dateStr: formatLocal(oneWeekAgo) },
+    { label: 'month', dateStr: formatLocal(oneMonthAgo) },
+    { label: 'year', dateStr: formatLocal(oneYearAgo) },
+  ];
+
+  const results: OnThisDayEntry[] = [];
+
+  for (const target of targets) {
+    const { data: picks } = await supabase
+      .from('daily_picks')
+      .select('id, group_id, user_id, groups(name), profiles(name)')
+      .eq('pick_date', target.dateStr)
+      .eq('status', 'posted');
+
+    for (const pick of picks ?? []) {
+      const { data: vlog } = await supabase
+        .from('vlogs')
+        .select('id')
+        .eq('pick_id', pick.id)
+        .maybeSingle();
+
+      if (!vlog) continue;
+
+      const groupData = pick.groups as unknown as { name: string } | null;
+      const posterData = pick.profiles as unknown as { name: string } | null;
+
+      results.push({
+        label: target.label,
+        vlogId: vlog.id,
+        groupId: pick.group_id,
+        groupName: groupData?.name ?? 'Group',
+        posterName: posterData?.name ?? 'Someone',
+      });
+      break;
+    }
+  }
+
+  return results;
+}
+
