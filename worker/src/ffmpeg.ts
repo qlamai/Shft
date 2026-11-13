@@ -138,6 +138,7 @@ export interface NormalizeOptions {
   originalVolume?: number;
   trimStartSec?: number | null;
   trimEndSec?: number | null;
+  isHd?: boolean;
 }
 
 /**
@@ -152,7 +153,7 @@ function escapeDrawText(text: string): string {
 }
 
 /**
- * Normalizes an individual clip to 720x1280, 30 fps, H.264 CRF 26 veryfast, AAC 96k stereo 44100Hz
+ * Normalizes an individual clip to 720x1280 (Free) or 1080x1920 (shft+ HD), 30 fps, H.264, AAC 96k stereo 44100Hz
  * Burns Warm/Mono color filter, text overlays, and mixes voiceover/music via amix.
  */
 export async function normalizeClip(options: NormalizeOptions): Promise<void> {
@@ -168,12 +169,19 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
     originalVolume = 1.0,
     trimStartSec = null,
     trimEndSec = null,
+    isHd = false,
   } = options;
+
+  const targetW = isHd ? 1080 : 720;
+  const targetH = isHd ? 1920 : 1280;
+  const videoBitrate = isHd ? '4500k' : '2000k';
+  const maxRate = isHd ? '5000k' : '2500k';
+  const bufSize = isHd ? '9000k' : '4000k';
 
   // ─── 1. Build Video Filter Chain ──────────────────────────────────────────
   const videoFilterParts: string[] = [
-    'scale=720:1280:force_original_aspect_ratio=decrease',
-    'pad=720:1280:(ow-iw)/2:(oh-ih)/2:black',
+    `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`,
+    `pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black`,
     'setsar=1',
     'fps=30',
   ];
@@ -192,10 +200,10 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
       const cleanText = escapeDrawText(item.text);
       const isTitle = item.style === 'title';
       const isDetail = item.type === 'detail';
-      const baseSize = isTitle ? 48 : isDetail ? 26 : 30;
+      const baseSize = isTitle ? (isHd ? 64 : 48) : isDetail ? (isHd ? 36 : 26) : (isHd ? 42 : 30);
       const fontSize = Math.round(baseSize * (item.scale || 1));
-      const xPos = Math.round(Math.max(10, Math.min(680, item.x * 720)));
-      const yPos = Math.round(Math.max(40, Math.min(1220, item.y * 1280)));
+      const xPos = Math.round(Math.max(10, Math.min(targetW - 40, item.x * targetW)));
+      const yPos = Math.round(Math.max(40, Math.min(targetH - 60, item.y * targetH)));
 
       if (isDetail) {
         videoFilterParts.push(
@@ -256,6 +264,9 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
         ...inputs,
         '-vf', videoFilterString,
         '-c:v', 'libx264',
+        '-b:v', videoBitrate,
+        '-maxrate', maxRate,
+        '-bufsize', bufSize,
         '-preset', 'veryfast',
         '-crf', '26',
         '-c:a', 'aac',
@@ -275,6 +286,9 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
         '-map', '0:v:0',
         '-map', '1:a:0',
         '-c:v', 'libx264',
+        '-b:v', videoBitrate,
+        '-maxrate', maxRate,
+        '-bufsize', bufSize,
         '-preset', 'veryfast',
         '-crf', '26',
         '-c:a', 'aac',
@@ -329,6 +343,9 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
     '-map', '[outv]',
     '-map', '[outa]',
     '-c:v', 'libx264',
+    '-b:v', videoBitrate,
+    '-maxrate', maxRate,
+    '-bufsize', bufSize,
     '-preset', 'veryfast',
     '-crf', '26',
     '-c:a', 'aac',

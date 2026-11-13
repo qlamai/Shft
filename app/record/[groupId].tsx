@@ -50,6 +50,7 @@ import { Haptics } from '@/lib/haptics';
 import { useMyProfile } from '@/hooks/useProfile';
 import { useGroup } from '@/hooks/useGroups';
 import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
+import { useHasPlusAccess } from '@/hooks/useSubscription';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
 import { useAppStore } from '@/store/useAppStore';
 import {
@@ -208,6 +209,7 @@ export default function RecordScreen() {
 
   const { data: myProfile } = useMyProfile();
   const { data: group } = useGroup(id);
+  const { hasPlus } = useHasPlusAccess(id);
   const { data: today, isLoading: todayLoading } = useGroupToday(id);
   const pickId = today?.pick_id ?? '';
 
@@ -449,7 +451,10 @@ export default function RecordScreen() {
 
       const recordPromise = cameraRef.current.recordAsync({
         maxDuration: MAX_DURATION_SEC,
-        ...({ videoBitrate: 2_000_000 } as any),
+        ...({
+          videoBitrate: hasPlus ? 4_500_000 : 2_000_000,
+          quality: hasPlus ? '1080p' : '720p',
+        } as any),
       });
 
       const videoResult = await recordPromise;
@@ -1017,6 +1022,11 @@ export default function RecordScreen() {
                 <Pressable
                   onPress={() => {
                     void Haptics.selectionAsync().catch(() => {});
+                    if (!hasPlus) {
+                      setToastMessage('AI auto-edit is a shft+ perk.');
+                      router.push('/plus' as never);
+                      return;
+                    }
                     setUseMagicCut(true);
                   }}
                   style={[

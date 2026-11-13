@@ -25,12 +25,14 @@ import { Haptics } from '@/lib/haptics';
 import { useAppStore } from '@/store/useAppStore';
 import { useUploadStore } from '@/store/useUploadStore';
 import { useDeleteAccount } from '@/hooks/useSocial';
+import { useSubscription } from '@/hooks/useSubscription';
 import { updateMyQuietHours } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const { isPlus } = useSubscription();
   const soundsEnabled = useAppStore((state) => state.soundsEnabled);
   const setSoundsEnabled = useAppStore((state) => state.setSoundsEnabled);
   const analyticsEnabled = useAppStore((state) => state.analyticsEnabled);
@@ -143,6 +145,21 @@ export default function SettingsScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.content}
       >
+        {/* Membership */}
+        <GroupedList header="Membership">
+          <ListRow
+            title="shft+"
+            subtitle="Unlimited groups, 1080p, full archive"
+            value={isPlus ? 'shft+ Active' : 'Free'}
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              router.push('/plus' as never);
+            }}
+            isLast
+          />
+        </GroupedList>
+
         {/* Preferences Group */}
         <GroupedList header="Preferences">
           <ListRow

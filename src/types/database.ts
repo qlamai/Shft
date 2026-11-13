@@ -395,6 +395,7 @@ export type Database = {
       groups: {
         Row: {
           ai_features_enabled: boolean
+          boosted_by: string | null
           clip_seconds: number
           color: string
           created_at: string
@@ -414,6 +415,7 @@ export type Database = {
         }
         Insert: {
           ai_features_enabled?: boolean
+          boosted_by?: string | null
           clip_seconds?: number
           color?: string
           created_at?: string
@@ -433,6 +435,7 @@ export type Database = {
         }
         Update: {
           ai_features_enabled?: boolean
+          boosted_by?: string | null
           clip_seconds?: number
           color?: string
           created_at?: string
@@ -454,6 +457,13 @@ export type Database = {
           {
             foreignKeyName: "groups_created_by_fkey"
             columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "groups_boosted_by_fkey"
+            columns: ["boosted_by"]
             isOneToOne: false
             referencedRelation: "profiles"
             referencedColumns: ["id"]
@@ -795,6 +805,35 @@ export type Database = {
           },
         ]
       }
+      subscriptions: {
+        Row: {
+          expires_at: string | null
+          plan: 'free' | 'plus'
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          expires_at?: string | null
+          plan?: 'free' | 'plus'
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          expires_at?: string | null
+          plan?: 'free' | 'plus'
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "subscriptions_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       video_jobs: {
         Row: {
           created_at: string
@@ -926,6 +965,7 @@ export type Database = {
         Args: { p_color?: string; p_emoji?: string; p_name: string }
         Returns: {
           ai_features_enabled: boolean
+          boosted_by: string | null
           clip_seconds: number
           color: string
           created_at: string
@@ -973,11 +1013,20 @@ export type Database = {
         Args: { p_group_id: string; p_user_id: string }
         Returns: string
       }
+      is_group_plus: { Args: { p_group_id: string }; Returns: boolean }
       is_member: { Args: { g: string }; Returns: boolean }
       join_group: { Args: { p_code: string }; Returns: string }
       post_vlog: {
         Args: { p_caption?: string; p_pick_id: string }
         Returns: string
+      }
+      set_dev_subscription: {
+        Args: { p_plan: string; p_days?: number }
+        Returns: Json
+      }
+      set_group_boost: {
+        Args: { p_group_id: string; p_boost: boolean }
+        Returns: boolean
       }
       skip_turn: {
         Args: { p_pick_id: string }

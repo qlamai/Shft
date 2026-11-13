@@ -34,6 +34,7 @@ import {
   useUpdateMyMembership,
 } from '@/hooks/useGroups';
 import { useMyProfile } from '@/hooks/useProfile';
+import { useSubscription, useSetGroupBoost } from '@/hooks/useSubscription';
 import type { GroupSettings } from '@/lib/api';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -125,6 +126,15 @@ export default function GroupSettingsScreen() {
   const { data: group } = useGroup(groupId);
   const { data: members } = useGroupMembers(groupId);
   const { data: profile } = useMyProfile();
+  const { isPlus } = useSubscription();
+  const setGroupBoostMutation = useSetGroupBoost();
+
+  const isGroupBoosted = Boolean(group?.boosted_by);
+  const isMyBoost = Boolean(
+    group?.boosted_by && profile?.id && group.boosted_by === profile.id,
+  );
+  const boosterMember = members?.find((m) => m.user_id === group?.boosted_by);
+  const boosterName = boosterMember?.profile?.name || 'a member';
 
   const leaveGroupMutation = useLeaveGroup();
   const updateSettingsMutation = useUpdateGroupSettings();
@@ -230,6 +240,17 @@ export default function GroupSettingsScreen() {
     } catch {
       setMuted(!val);
       setToastMessage('Could not update mute setting.');
+    }
+  };
+
+  const handleToggleBoost = async (val: boolean) => {
+    void Haptics.selectionAsync().catch(() => {});
+    try {
+      await setGroupBoostMutation.mutateAsync({ groupId, boost: val });
+      setToastMessage(val ? 'Group boosted for all members' : 'Group boost removed');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not update group boost.';
+      setToastMessage(msg);
     }
   };
 
@@ -465,6 +486,39 @@ export default function GroupSettingsScreen() {
             title="Mute group"
             switchValue={muted}
             onSwitchChange={handleMutedToggle}
+            isLast
+          />
+        </GroupedList>
+
+        {/* Group Boost */}
+        <GroupedList header="GROUP BOOST">
+          <ListRow
+            title="Group Boost"
+            subtitle={
+              isGroupBoosted
+                ? isMyBoost
+                  ? 'Boosted by you · all members have shft+'
+                  : `Boosted by ${boosterName} · all members have shft+`
+                : 'shft+ members can boost one group for all members'
+            }
+            value={isGroupBoosted ? 'Active' : ''}
+            switchValue={isPlus ? isMyBoost : undefined}
+            onSwitchChange={
+              isPlus
+                ? (val) => {
+                    void handleToggleBoost(val);
+                  }
+                : undefined
+            }
+            showChevron={!isPlus}
+            onPress={
+              !isPlus
+                ? () => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    router.push('/plus' as never);
+                  }
+                : undefined
+            }
             isLast
           />
         </GroupedList>

@@ -2415,3 +2415,106 @@ export async function getGroupRecap(
   };
 }
 
+// =========================================================
+// STEP 16: SUBSCRIPTIONS (shft+), GROUP BOOST, LIMITS
+// =========================================================
+
+export type SubscriptionPlan = 'free' | 'plus';
+
+export interface UserSubscription {
+  userId: string;
+  plan: SubscriptionPlan;
+  expiresAt: string | null;
+  updatedAt: string;
+}
+
+export async function getMySubscription(): Promise<UserSubscription> {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
+    return {
+      userId: '',
+      plan: 'free',
+      expiresAt: null,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('subscriptions')
+    .select('*')
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  if (error && error.code !== 'PGRST116') {
+    console.warn('[getMySubscription] error:', error);
+  }
+
+  if (!data) {
+    return {
+      userId: user.id,
+      plan: 'free',
+      expiresAt: null,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  // Check if plus plan has expired
+  const isExpired = data.expires_at ? new Date(data.expires_at).getTime() <= Date.now() : false;
+  const effectivePlan: SubscriptionPlan = data.plan === 'plus' && !isExpired ? 'plus' : 'free';
+
+  return {
+    userId: data.user_id,
+    plan: effectivePlan,
+    expiresAt: data.expires_at,
+    updatedAt: data.updated_at,
+  };
+}
+
+export async function setGroupBoost(groupId: string, boost: boolean): Promise<void> {
+  const { error } = await supabase.rpc('set_group_boost', {
+    p_group_id: groupId,
+    p_boost: boost,
+  });
+  if (error) raise(error.message);
+}
+
+export async function setDevSubscription(
+  plan: SubscriptionPlan,
+  days = 30,
+): Promise<void> {
+  const { error } = await supabase.rpc('set_dev_subscription', {
+    p_plan: plan,
+    p_days: days,
+  });
+  if (error) raise(error.message);
+}
+
+export async function isGroupPlus(groupId: string): Promise<boolean> {
+  const { data, error } = await supabase.rpc('is_group_plus', {
+    p_group_id: groupId,
+  });
+  if (error) {
+    console.warn('[isGroupPlus] error:', error);
+    return false;
+  }
+  return Boolean(data);
+}
+
+export function hasPlusAccess(
+  userPlan?: SubscriptionPlan,
+  group?: Group | null,
+): boolean {
+  if (userPlan === 'plus') return true;
+  if (group?.boosted_by) return true;
+  return false;
+}
+
+export function canCreateOrJoinGroup(
+  userPlan?: SubscriptionPlan,
+  currentGroupCount = 0,
+): boolean {
+  if (userPlan === 'plus') return true;
+  return currentGroupCount < 3;
+}
+
+

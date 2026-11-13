@@ -20,6 +20,7 @@ import { SegmentedProgress } from '@/components/SegmentedProgress';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
+import { useHasPlusAccess } from '@/hooks/useSubscription';
 import {
   getGroupRecap,
   type GroupRecapSummary,
@@ -195,6 +196,7 @@ export default function GroupRecapScreen() {
   }>();
 
   const id = groupId ?? '';
+  const { hasPlus } = useHasPlusAccess(id);
   const [kind, setKind] = useState<'weekly' | 'yearly'>(
     initialKind === 'yearly' ? 'yearly' : 'weekly',
   );
@@ -251,6 +253,11 @@ export default function GroupRecapScreen() {
             <Pressable
               onPress={() => {
                 void Haptics.selectionAsync().catch(() => {});
+                if (!hasPlus) {
+                  setToastMessage('Yearly Wrapped is a shft+ perk.');
+                  router.push('/plus' as never);
+                  return;
+                }
                 setKind('yearly');
               }}
               style={[styles.kindTab, kind === 'yearly' && styles.kindTabActive]}

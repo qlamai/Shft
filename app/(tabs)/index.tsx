@@ -37,6 +37,7 @@ import {
 } from '@/hooks/useGroups';
 import { useGroupToday } from '@/hooks/useVlogs';
 import { useGetBlocked } from '@/hooks/useSocial';
+import { useSubscription } from '@/hooks/useSubscription';
 import { getGroupToday, getOnThisDay, type Group } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import { useAppStore } from '@/store/useAppStore';
@@ -315,6 +316,7 @@ export default function TodayScreen() {
     refetch: refetchGroups,
   } = useMyGroups();
   const createGroupMutation = useCreateGroup();
+  const { isPlus } = useSubscription();
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -391,6 +393,11 @@ export default function TodayScreen() {
 
   const handleOpenCreateSheet = () => {
     void Haptics.selectionAsync().catch(() => {});
+    if (groups && groups.length >= 3 && !isPlus) {
+      setToastMessage('Free accounts include up to 3 groups.');
+      router.push('/plus' as never);
+      return;
+    }
     setNewGroupName('');
     setSelectedColor(MUTED_COLORS[0]);
     createSheetRef.current?.present();
@@ -399,6 +406,12 @@ export default function TodayScreen() {
   const handleCreateGroup = async () => {
     const trimmed = newGroupName.trim();
     if (!trimmed) return;
+
+    if (groups && groups.length >= 3 && !isPlus) {
+      setToastMessage('Free accounts include up to 3 groups.');
+      router.push('/plus' as never);
+      return;
+    }
 
     try {
       const group = await createGroupMutation.mutateAsync({

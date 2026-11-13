@@ -24,7 +24,8 @@ import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 import { joinGroup } from '@/lib/api';
-import { groupKeys } from '@/hooks/useGroups';
+import { groupKeys, useMyGroups } from '@/hooks/useGroups';
+import { useSubscription } from '@/hooks/useSubscription';
 import { track } from '@/lib/analytics';
 import { Colors, Spacing } from '@/theme';
 
@@ -39,6 +40,9 @@ export default function JoinGroupScreen() {
     params.code && params.code !== 'CODE'
       ? params.code.trim().toUpperCase().slice(0, CODE_LENGTH)
       : '';
+
+  const { data: groups } = useMyGroups();
+  const { isPlus } = useSubscription();
 
   const [code, setCode] = useState(initialCode);
   const [loading, setLoading] = useState(false);
@@ -68,6 +72,13 @@ export default function JoinGroupScreen() {
 
   const handleJoin = async (codeToJoin: string) => {
     if (loading) return;
+
+    if (groups && groups.length >= 3 && !isPlus) {
+      setToastMessage('Free accounts include up to 3 groups.');
+      router.push('/plus' as never);
+      return;
+    }
+
     const cleanCode = codeToJoin.trim().toUpperCase();
     if (cleanCode.length !== CODE_LENGTH) {
       setToastMessage('Enter an 8-character invite code.');

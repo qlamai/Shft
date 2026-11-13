@@ -44,6 +44,7 @@ import {
 import { useGroupToday } from '@/hooks/useVlogs';
 import { useGetBlocked, useBlockUser } from '@/hooks/useSocial';
 import { useMyProfile } from '@/hooks/useProfile';
+import { useHasPlusAccess } from '@/hooks/useSubscription';
 import { Colors, Spacing, Radii } from '@/theme';
 
 type TabSelection = 'days' | 'people';
@@ -163,6 +164,7 @@ export default function GroupScreen() {
   const groupId = id ?? '';
 
   const { data: myProfile } = useMyProfile();
+  const { hasPlus } = useHasPlusAccess(groupId);
   const { data: group, isLoading: groupLoading } = useGroup(groupId);
   const { data: members, isLoading: membersLoading } = useGroupMembers(groupId);
   const { data: streak } = useGroupStreak(groupId);
@@ -495,6 +497,42 @@ export default function GroupScreen() {
                   }
 
                   if (isPosted) {
+                    const isOlderThan90Days =
+                      Date.now() - new Date(`${day.pickDate}T12:00:00Z`).getTime() >
+                      90 * 24 * 60 * 60 * 1000;
+                    const isLockedArchive = isOlderThan90Days && !hasPlus;
+
+                    if (isLockedArchive) {
+                      return (
+                        <Pressable
+                          key={day.pickDate || day.pickId}
+                          onPress={() => {
+                            void Haptics.selectionAsync().catch(() => {});
+                            setToastMessage(
+                              '90-day archive is included. Upgrade to shft+ for full-year history.',
+                            );
+                            router.push('/plus' as never);
+                          }}
+                          style={[
+                            styles.tile,
+                            styles.lockedTile,
+                            { width: TILE_WIDTH, height: TILE_HEIGHT },
+                          ]}
+                        >
+                          <View style={styles.lockedTileContent}>
+                            <AppText variant="caption" color="secondary" style={styles.lockText}>
+                              shft+
+                            </AppText>
+                          </View>
+                          <View style={styles.tileDateBadge}>
+                            <AppText variant="caption" style={styles.tileDateText}>
+                              {formatTileDate(day.pickDate)}
+                            </AppText>
+                          </View>
+                        </Pressable>
+                      );
+                    }
+
                     // Tile Type 2: Posted Day (first clip cover thumbnail + date badge)
                     return (
                       <Pressable
@@ -836,6 +874,21 @@ const styles = StyleSheet.create({
     backgroundColor: '#161618',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  lockedTile: {
+    backgroundColor: '#161618',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+  },
+  lockedTileContent: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lockText: {
+    fontWeight: '600',
+    letterSpacing: 0.5,
   },
   dashText: {
     color: Colors.textSecondary,

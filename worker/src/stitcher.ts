@@ -159,7 +159,34 @@ export async function processJob(job: VideoJob): Promise<void> {
     console.log('[Worker] Extracting best-lit cover frame from first clip...');
     await extractCover(downloadedClips[0], coverPath);
 
-    // 5. Normalize all clips (scale, pad 720x1280, 30fps, burn overlays, mix audio)
+    // Check if author or group has shft+ (for 1080p HD stitching)
+    let isHd = false;
+    try {
+      const { data: sub } = await supabase
+        .from('subscriptions')
+        .select('plan, expires_at')
+        .eq('user_id', vlogRecord.user_id)
+        .maybeSingle();
+
+      const isUserPlus =
+        sub?.plan === 'plus' &&
+        (!sub.expires_at || new Date(sub.expires_at) > new Date());
+
+      const { data: grp } = await supabase
+        .from('groups')
+        .select('boosted_by')
+        .eq('id', groupId)
+        .maybeSingle();
+
+      const isGroupBoosted = Boolean(grp?.boosted_by);
+      isHd = isUserPlus || isGroupBoosted;
+    } catch {
+      isHd = false;
+    }
+
+    console.log(`[Worker] Stitching tier: ${isHd ? '1080p HD (shft+)' : '720p (Free)'}`);
+
+    // 5. Normalize all clips (scale, pad, 30fps, burn overlays, mix audio)
     const normalizedClips: string[] = [];
     for (let i = 0; i < downloadedClips.length; i++) {
       const clip = clipRecords[i];
@@ -235,6 +262,7 @@ export async function processJob(job: VideoJob): Promise<void> {
         originalVolume: clip.overlays?.originalVolume,
         trimStartSec: useTrim ? clip.trim_start_sec : null,
         trimEndSec: useTrim ? clip.trim_end_sec : null,
+        isHd,
       });
 
       normalizedClips.push(normPath);

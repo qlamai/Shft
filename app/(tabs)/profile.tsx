@@ -16,6 +16,7 @@ import { Toast } from '@/components/Toast';
 import { FindFriendsModal } from '@/components/FindFriendsModal';
 import { useQuery } from '@tanstack/react-query';
 import { useMyProfile } from '@/hooks/useProfile';
+import { useSubscription } from '@/hooks/useSubscription';
 import {
   getMyBadges,
   getMyContactDiscoverability,
@@ -29,6 +30,7 @@ import { Colors, Radii, Spacing } from '@/theme';
 export default function ProfileScreen() {
   const router = useRouter();
   const { data: profile, isLoading } = useMyProfile();
+  const { isPlus } = useSubscription();
   const { data: badges } = useQuery({
     queryKey: ['my-badges'],
     queryFn: getMyBadges,
@@ -172,6 +174,16 @@ export default function ProfileScreen() {
 
         {/* Options */}
         <GroupedList>
+          <ListRow
+            title="shft+"
+            subtitle="Unlimited groups, 1080p, full archive"
+            value={isPlus ? 'shft+ Active' : 'Free'}
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              router.push('/plus' as never);
+            }}
+          />
           <ListRow
             title="Edit profile"
             showChevron
