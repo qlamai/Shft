@@ -40,7 +40,8 @@ function RecapReelModal({
   const [clipProgress, setClipProgress] = useState(0);
 
   const stitchedUrl = summary.recapVideoSignedUrl;
-  const clips: RecapPlayableClip[] = summary.playableClips;
+  const clips: RecapPlayableClip[] =
+    summary.playableClips || summary.highlightClips || [];
   const activeClip = clips[clipIdx] ?? null;
 
   const activeUri = stitchedUrl || activeClip?.signedUrl || '';
@@ -209,7 +210,10 @@ export default function GroupRecapScreen() {
   const handlePlay = () => {
     void Haptics.selectionAsync().catch(() => {});
     if (!recap) return;
-    if (!recap.recapVideoSignedUrl && recap.playableClips.length === 0) {
+    const hasPlayable =
+      (recap.playableClips?.length ?? 0) > 0 ||
+      (recap.highlightClips?.length ?? 0) > 0;
+    if (!recap.recapVideoSignedUrl && !hasPlayable) {
       setToastMessage('No clips recorded in this period yet.');
       return;
     }

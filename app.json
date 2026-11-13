@@ -100,7 +100,11 @@
           "project": "shft-app"
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      "@sentry/react-native",
+      "expo-splash-screen",
+      "expo-status-bar",
+      "expo-web-browser"
     ],
     "notification": {
       "color": "#FF9F0A"

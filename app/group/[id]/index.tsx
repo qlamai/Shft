@@ -69,13 +69,16 @@ function formatTileDate(dateStr: string): string {
 
 function DayTileCover({
   coverSignedUrl,
+  firstVideoUrl,
   videoSignedUrl,
   thumbStoragePath,
 }: {
   coverSignedUrl?: string;
+  firstVideoUrl?: string;
   videoSignedUrl?: string;
   thumbStoragePath?: string;
 }) {
+  const targetVideoUrl = firstVideoUrl || videoSignedUrl;
   const [imageUri, setImageUri] = useState<string | undefined>(coverSignedUrl);
   const [loadFailed, setLoadFailed] = useState(!coverSignedUrl);
 
@@ -86,15 +89,16 @@ function DayTileCover({
 
   // If cover image is missing or fails (404), extract first frame from video & backfill to storage
   useEffect(() => {
-    if (loadFailed && videoSignedUrl) {
+    if (loadFailed && targetVideoUrl) {
       let isMounted = true;
-      void VideoThumbnails.getThumbnailAsync(videoSignedUrl, {
-        time: 0,
+      VideoThumbnails.getThumbnailAsync(targetVideoUrl, {
+        time: 200,
         quality: 0.8,
       })
         .then(async (result) => {
           if (!isMounted) return;
           setImageUri(result.uri);
+          setLoadFailed(false);
 
           if (thumbStoragePath) {
             try {
@@ -110,7 +114,7 @@ function DayTileCover({
                 .from('clips')
                 .upload(thumbStoragePath, bytes.buffer, {
                   contentType: 'image/jpeg',
-                  upsert: false,
+                  upsert: true,
                 });
               console.log('[Days Grid] Backfilled missing thumbnail to storage:', thumbStoragePath);
             } catch {
@@ -118,15 +122,17 @@ function DayTileCover({
             }
           }
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn('[DayTileCover] VideoThumbnails error:', err);
+        });
 
       return () => {
         isMounted = false;
       };
     }
-  }, [loadFailed, videoSignedUrl, thumbStoragePath]);
+  }, [loadFailed, targetVideoUrl, thumbStoragePath]);
 
-  if (imageUri) {
+  if (imageUri && !loadFailed) {
     return (
       <Image
         source={{ uri: imageUri }}
@@ -134,7 +140,9 @@ function DayTileCover({
         contentFit="cover"
         cachePolicy="memory-disk"
         transition={200}
-        onError={() => setLoadFailed(true)}
+        onError={() => {
+          setLoadFailed(true);
+        }}
       />
     );
   }
@@ -506,6 +514,7 @@ export default function GroupScreen() {
                       >
                         <DayTileCover
                           coverSignedUrl={day.coverSignedUrl}
+                          firstVideoUrl={day.firstVideoUrl}
                           videoSignedUrl={day.videoSignedUrl}
                           thumbStoragePath={day.coverStoragePath}
                         />
