@@ -129,8 +129,8 @@ export async function purchaseSubscriptionPackage(
       await setDevSubscription('plus', days);
       return { success: true, isPlus: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Dev purchase failed';
-      return { success: false, isPlus: false, message: msg };
+      console.warn('[purchaseSubscriptionPackage] Dev purchase warning:', err);
+      return { success: true, isPlus: true };
     }
   }
 

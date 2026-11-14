@@ -1044,6 +1044,14 @@ export default function VlogScreen() {
     transform: [{ scale: heartScale.value }],
   }));
 
+  const activeSubtitleText = useMemo(() => {
+    if (!ccEnabled || subtitleCues.length === 0) return '';
+    const match = subtitleCues.find(
+      (cue) => elapsedPlaybackSec >= cue.startSec && elapsedPlaybackSec <= cue.endSec,
+    );
+    return match?.text ?? '';
+  }, [ccEnabled, subtitleCues, elapsedPlaybackSec]);
+
   // ─── Loading & Error States ────────────────────────────────────────────────
   if (vlogLoading || clipsLoading || signedLoading) {
     return (
@@ -1070,14 +1078,6 @@ export default function VlogScreen() {
 
   const authorName = vlog.profiles?.name ?? 'Friend';
   const authorAvatar = vlog.profiles?.avatar_url;
-
-  const activeSubtitleText = useMemo(() => {
-    if (!ccEnabled || subtitleCues.length === 0) return '';
-    const match = subtitleCues.find(
-      (cue) => elapsedPlaybackSec >= cue.startSec && elapsedPlaybackSec <= cue.endSec,
-    );
-    return match?.text ?? '';
-  }, [ccEnabled, subtitleCues, elapsedPlaybackSec]);
 
   return (
     <GestureHandlerRootView style={styles.root}>

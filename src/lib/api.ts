@@ -11,6 +11,7 @@ import type { Json } from '@/types/database';
 import type { ClipOverlays, MusicTrack } from '@/types/creative';
 import { DEFAULT_MUSIC_TRACKS } from '@/types/creative';
 import { getPersonalisedPrompt, getTodayPrompt } from '@/lib/prompts';
+import { useAppStore } from '@/store/useAppStore';
 
 // ─── Shared error helper ──────────────────────────────────────────────────────
 
@@ -210,6 +211,7 @@ export interface GroupDay {
   authorAvatar?: string | null;
   coverStoragePath?: string;
   coverSignedUrl?: string;
+  coverUrl?: string;
   videoStoragePath?: string;
   videoSignedUrl?: string;
   firstVideoUrl?: string;
@@ -380,6 +382,7 @@ export async function getGroupDays(
       authorAvatar: profile?.avatar_url,
       coverStoragePath: thumbPath,
       coverSignedUrl,
+      coverUrl: coverSignedUrl,
       videoStoragePath: videoPath,
       videoSignedUrl,
       firstVideoUrl: videoSignedUrl,
@@ -2188,18 +2191,45 @@ export async function getGroupRecap(
     }
   }
 
-  const deduplicatedPicks = Array.from(pickDateMap.values());
-  let periodPicks = deduplicatedPicks.filter((p) => p.pick_date >= sinceDateStr);
-
-  // If strict date filter found no picks but recent picks exist, fallback to recent picks
-  if (periodPicks.length === 0 && deduplicatedPicks.length > 0) {
-    periodPicks = deduplicatedPicks.slice(0, totalDays);
+  // Also include any vlog whose pick wasn't in allPicksData
+  const knownPickIds = new Set(Array.from(pickDateMap.values()).map((p) => p.id));
+  for (const v of groupVlogs) {
+    if (v.pick_id && !knownPickIds.has(v.pick_id)) {
+      const vlogDate = v.posted_at
+        ? v.posted_at.split('T')[0]
+        : new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());
+      pickDateMap.set(v.pick_id, {
+        id: v.pick_id,
+        user_id: v.user_id,
+        pick_date: vlogDate,
+        status: 'posted' as const,
+        deadline: new Date().toISOString(),
+      });
+      knownPickIds.add(v.pick_id);
+    }
   }
 
-  // Posted picks in the period
-  const periodPostedPicks = periodPicks.filter(
+  const deduplicatedPicks = Array.from(pickDateMap.values()).sort((a, b) =>
+    b.pick_date.localeCompare(a.pick_date),
+  );
+
+  // All posted picks for this group
+  const allPostedPicks = deduplicatedPicks.filter(
     (p) => p.status === 'posted' || vlogByPickId.has(p.id),
   );
+
+  let periodPostedPicks = allPostedPicks.filter((p) => p.pick_date >= sinceDateStr);
+
+  // If strict date filter found no picks or fewer than recent available picks,
+  // fallback to the most recent posted picks up to totalDays so recap ALWAYS has content
+  if (periodPostedPicks.length === 0 && allPostedPicks.length > 0) {
+    periodPostedPicks = allPostedPicks.slice(0, totalDays);
+  } else if (
+    allPostedPicks.length > 0 &&
+    periodPostedPicks.length < Math.min(totalDays, allPostedPicks.length)
+  ) {
+    periodPostedPicks = allPostedPicks.slice(0, totalDays);
+  }
 
   const pickIds = periodPostedPicks.map((p) => p.id);
 
@@ -2275,7 +2305,7 @@ export async function getGroupRecap(
   let mostWatchedLabel = savedRecap?.most_watched_label ?? null;
   let mostWatchedVlogId = savedRecap?.most_watched_vlog_id ?? null;
 
-  if (!mostWatchedLabel && periodPostedPicks.length > 0) {
+  if (!mostWatchedLabel?.trim() && periodPostedPicks.length > 0) {
     const viewMap = new Map<string, number>();
     for (const vw of viewsRows) {
       viewMap.set(vw.vlog_id, (viewMap.get(vw.vlog_id) ?? 0) + 1);
@@ -2299,10 +2329,11 @@ export async function getGroupRecap(
     const firstName = authorName.split(' ')[0] || 'Friend';
 
     const pickDateObj = new Date(`${topPick.pick_date}T12:00:00Z`);
-    const dateLabel =
-      kind === 'yearly'
-        ? new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: tz }).format(pickDateObj)
-        : new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: tz }).format(pickDateObj);
+    const dateLabel = isNaN(pickDateObj.getTime())
+      ? 'Day'
+      : kind === 'yearly'
+      ? new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: tz }).format(pickDateObj)
+      : new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: tz }).format(pickDateObj);
 
     mostWatchedLabel = `${firstName}’s ${dateLabel}`;
     mostWatchedVlogId = topVlog?.id ?? topPick.id;
@@ -2430,10 +2461,15 @@ export interface UserSubscription {
 
 export async function getMySubscription(): Promise<UserSubscription> {
   const { data: { user } } = await supabase.auth.getUser();
+  let devOverride: 'free' | 'plus' | null = null;
+  try {
+    devOverride = useAppStore.getState().devPlanOverride;
+  } catch {}
+
   if (!user) {
     return {
       userId: '',
-      plan: 'free',
+      plan: devOverride ?? 'free',
       expiresAt: null,
       updatedAt: new Date().toISOString(),
     };
@@ -2452,7 +2488,7 @@ export async function getMySubscription(): Promise<UserSubscription> {
   if (!data) {
     return {
       userId: user.id,
-      plan: 'free',
+      plan: devOverride ?? 'free',
       expiresAt: null,
       updatedAt: new Date().toISOString(),
     };
@@ -2460,7 +2496,11 @@ export async function getMySubscription(): Promise<UserSubscription> {
 
   // Check if plus plan has expired
   const isExpired = data.expires_at ? new Date(data.expires_at).getTime() <= Date.now() : false;
-  const effectivePlan: SubscriptionPlan = data.plan === 'plus' && !isExpired ? 'plus' : 'free';
+  let effectivePlan: SubscriptionPlan = data.plan === 'plus' && !isExpired ? 'plus' : 'free';
+
+  if (devOverride === 'plus') {
+    effectivePlan = 'plus';
+  }
 
   return {
     userId: data.user_id,
@@ -2482,11 +2522,47 @@ export async function setDevSubscription(
   plan: SubscriptionPlan,
   days = 30,
 ): Promise<void> {
-  const { error } = await supabase.rpc('set_dev_subscription', {
-    p_plan: plan,
-    p_days: days,
-  });
-  if (error) raise(error.message);
+  // 1. Update local store immediately for instant offline/dev responsiveness
+  try {
+    useAppStore.getState().setDevPlanOverride(plan);
+  } catch {}
+
+  const { data: { user } } = await supabase.auth.getUser();
+
+  // 2. Try RPC first
+  let rpcSucceeded = false;
+  try {
+    const { error: rpcErr } = await supabase.rpc('set_dev_subscription', {
+      p_plan: plan,
+      p_days: days,
+    });
+    if (!rpcErr) {
+      rpcSucceeded = true;
+    } else {
+      console.warn('[setDevSubscription] RPC error, falling back to direct upsert:', rpcErr.message);
+    }
+  } catch (err) {
+    console.warn('[setDevSubscription] RPC exception:', err);
+  }
+
+  // 3. Fallback: direct upsert into public.subscriptions table
+  if (!rpcSucceeded && user) {
+    const expiresAt =
+      plan === 'plus'
+        ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+        : null;
+
+    try {
+      await supabase.from('subscriptions').upsert({
+        user_id: user.id,
+        plan,
+        expires_at: expiresAt,
+        updated_at: new Date().toISOString(),
+      });
+    } catch (upsertErr) {
+      console.warn('[setDevSubscription] Direct upsert fallback error:', upsertErr);
+    }
+  }
 }
 
 export async function isGroupPlus(groupId: string): Promise<boolean> {

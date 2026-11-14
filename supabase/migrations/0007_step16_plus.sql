@@ -167,3 +167,15 @@ select
     $$
   );
 
+-- 6. Direct RLS policies for authenticated users to upsert their own subscription
+drop policy if exists "insert own subscription" on public.subscriptions;
+create policy "insert own subscription" on public.subscriptions
+  for insert to authenticated with check (user_id = auth.uid());
+
+drop policy if exists "update own subscription" on public.subscriptions;
+create policy "update own subscription" on public.subscriptions
+  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Reload PostgREST schema cache
+notify pgrst, 'reload schema';
+

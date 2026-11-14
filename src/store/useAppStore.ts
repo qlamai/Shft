@@ -29,6 +29,10 @@ interface AppState {
   seenPickIds: string[];
   markPickSeen: (pickId: string) => void;
   isPickSeen: (pickId: string) => boolean;
+
+  // Local persisted dev subscription state (for offline / Expo Go dev testing)
+  devPlanOverride: 'free' | 'plus' | null;
+  setDevPlanOverride: (plan: 'free' | 'plus' | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -67,6 +71,9 @@ export const useAppStore = create<AppState>()(
         }
       },
       isPickSeen: (pickId) => get().seenPickIds.includes(pickId),
+
+      devPlanOverride: null,
+      setDevPlanOverride: (plan) => set({ devPlanOverride: plan }),
     }),
     {
       name: 'shft-app-store',

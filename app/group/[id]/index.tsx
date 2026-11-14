@@ -70,23 +70,26 @@ function formatTileDate(dateStr: string): string {
 
 function DayTileCover({
   coverSignedUrl,
+  coverUrl,
   firstVideoUrl,
   videoSignedUrl,
   thumbStoragePath,
 }: {
   coverSignedUrl?: string;
+  coverUrl?: string;
   firstVideoUrl?: string;
   videoSignedUrl?: string;
   thumbStoragePath?: string;
 }) {
+  const effectiveCover = coverSignedUrl || coverUrl;
   const targetVideoUrl = firstVideoUrl || videoSignedUrl;
-  const [imageUri, setImageUri] = useState<string | undefined>(coverSignedUrl);
-  const [loadFailed, setLoadFailed] = useState(!coverSignedUrl);
+  const [imageUri, setImageUri] = useState<string | undefined>(effectiveCover);
+  const [loadFailed, setLoadFailed] = useState(!effectiveCover);
 
   useEffect(() => {
-    setImageUri(coverSignedUrl);
-    setLoadFailed(!coverSignedUrl);
-  }, [coverSignedUrl]);
+    setImageUri(effectiveCover);
+    setLoadFailed(!effectiveCover);
+  }, [effectiveCover]);
 
   // If cover image is missing or fails (404), extract first frame from video & backfill to storage
   useEffect(() => {
@@ -552,6 +555,7 @@ export default function GroupScreen() {
                       >
                         <DayTileCover
                           coverSignedUrl={day.coverSignedUrl}
+                          coverUrl={day.coverUrl}
                           firstVideoUrl={day.firstVideoUrl}
                           videoSignedUrl={day.videoSignedUrl}
                           thumbStoragePath={day.coverStoragePath}
