@@ -29,6 +29,8 @@ export const DICTIONARY = {
 
     // ── Tabs ──
     tab_today: 'Today',
+    tab_camera: 'Camera',
+    tab_you: 'You',
     tab_groups: 'Groups',
     tab_profile: 'Profile',
 
@@ -39,6 +41,14 @@ export const DICTIONARY = {
     today_no_groups_desc:
       'Join a friend group with a 6-letter invite code, or create your own.',
     today_join_or_create: 'Join or create group',
+    today_groups_header: 'GROUPS',
+    today_new_group: 'New Group',
+    today_join_with_code: 'Join with a Code',
+    today_recaps_header: 'RECAPS',
+    today_this_week_in: 'This week in {group}',
+    today_on_this_day_header: 'ON THIS DAY',
+    today_one_week_ago: 'One week ago today',
+    today_one_year_ago: 'One year ago today',
     today_you_were_picked: 'You are picked for today',
     today_you_were_picked_desc:
       'Record up to 10 short clips before midnight.',
@@ -54,6 +64,7 @@ export const DICTIONARY = {
     today_someone_filming: '{name} is filming today',
     today_posted_clips: '{count} clips',
     today_one_clip: '1 clip',
+    today_author_day_watched: "{name}'s day · watched",
 
     // ── Reveal Screen ──
     reveal_title: "TODAY'S PICK",
@@ -81,6 +92,7 @@ export const DICTIONARY = {
     camera_prompt_pill: "Today's prompt: {prompt}",
     camera_max_clips_reached: 'Max 10 clips reached',
     camera_permission_required: 'Camera and microphone access is required to record.',
+    camera_not_your_day: 'Not your day. Tomorrow, it could be.',
 
     // ── Review Screen ──
     review_title: 'Review Vlog',
@@ -126,6 +138,8 @@ export const DICTIONARY = {
     // ── Profile Screen ──
     profile_title: 'Profile',
     profile_edit_name: 'Edit name',
+    profile_edit_profile: 'Edit profile',
+    profile_plus_features_summary: 'Unlimited groups, 1080p, full archive',
     profile_language: 'Language',
     profile_language_en: 'English',
     profile_language_hi: 'हिन्दी (Hindi)',
@@ -135,6 +149,18 @@ export const DICTIONARY = {
     profile_notifications: 'Notifications',
     profile_sign_out: 'Sign out',
     profile_version: 'Version {version}',
+    profile_quiet_hours: 'Quiet hours',
+    profile_quiet_hours_sub: 'Silence non-urgent alerts from 11 PM to 8 AM',
+    profile_settings: 'Settings',
+    profile_friends_header: 'FRIENDS',
+    profile_allow_discovery: 'Allow friends with my number to find me',
+    profile_find_from_contacts: 'Find friends from contacts',
+    profile_contacts_hashed: 'Phone numbers are hashed on your device',
+    profile_milestones_header: 'MILESTONES',
+    profile_developer_header: 'Developer',
+    profile_design_gallery: 'Design gallery',
+    profile_design_gallery_sub: 'Review every component in every state',
+    profile_log_out: 'Log out',
 
     // ── Settings Screen ──
     settings_title: 'Settings',
@@ -185,6 +211,8 @@ export const DICTIONARY = {
 
     // ── Tabs ──
     tab_today: 'आज',
+    tab_camera: 'कैमरा',
+    tab_you: 'आप',
     tab_groups: 'ग्रुप्स',
     tab_profile: 'प्रोफ़ाइल',
 
@@ -195,6 +223,14 @@ export const DICTIONARY = {
     today_no_groups_desc:
       '6-अक्षरों के इनवाइट कोड से दोस्तों के ग्रुप में जुड़ें या अपना नया ग्रुप बनाएं।',
     today_join_or_create: 'ग्रुप बनाएं या जुड़ें',
+    today_groups_header: 'ग्रुप्स',
+    today_new_group: 'नया ग्रुप',
+    today_join_with_code: 'कोड से जुड़ें',
+    today_recaps_header: 'रीकैप्स',
+    today_this_week_in: '{group} का इस हफ़्ते का रीकैप',
+    today_on_this_day_header: 'आज के दिन',
+    today_one_week_ago: 'एक हफ़्ते पहले आज',
+    today_one_year_ago: 'एक साल पहले आज',
     today_you_were_picked: 'आज आपकी बारी है',
     today_you_were_picked_desc:
       'रात 11:59 से पहले 10 छोटी क्लिप्स रिकॉर्ड करें।',
@@ -210,6 +246,7 @@ export const DICTIONARY = {
     today_someone_filming: 'आज {name} व्लॉग बना रहा है',
     today_posted_clips: '{count} क्लिप्स',
     today_one_clip: '1 क्लिप',
+    today_author_day_watched: '{name} का दिन · देखा गया',
 
     // ── Reveal Screen ──
     reveal_title: 'आज का व्लॉगर',
@@ -237,6 +274,7 @@ export const DICTIONARY = {
     camera_prompt_pill: 'आज का विषय: {prompt}',
     camera_max_clips_reached: 'अधिकतम 10 क्लिप्स पूरी हो गईं',
     camera_permission_required: 'रिकॉर्डिंग के लिए कैमरा और माइक्रोफ़ोन की अनुमति आवश्यक है।',
+    camera_not_your_day: 'आज आपकी बारी नहीं है। कल हो सकती है।',
 
     // ── Review Screen ──
     review_title: 'व्लॉग जांचें',
@@ -282,6 +320,8 @@ export const DICTIONARY = {
     // ── Profile Screen ──
     profile_title: 'प्रोफ़ाइल',
     profile_edit_name: 'नाम बदलें',
+    profile_edit_profile: 'प्रोफ़ाइल संपादित करें',
+    profile_plus_features_summary: 'असीमित ग्रुप्स, 1080p, पूरा आर्काइव',
     profile_language: 'भाषा',
     profile_language_en: 'English',
     profile_language_hi: 'हिन्दी (Hindi)',
@@ -291,6 +331,18 @@ export const DICTIONARY = {
     profile_notifications: 'सूचनाएं',
     profile_sign_out: 'साइन आउट',
     profile_version: 'वर्शन {version}',
+    profile_quiet_hours: 'शांत समय',
+    profile_quiet_hours_sub: 'रात 11 बजे से सुबह 8 बजे तक सूचनाएं बंद रखें',
+    profile_settings: 'सेटिंग्स',
+    profile_friends_header: 'दोस्त',
+    profile_allow_discovery: 'मेरे नंबर वाले दोस्तों को मुझे ढूंढने दें',
+    profile_find_from_contacts: 'फ़ोन कॉन्टैक्ट्स से दोस्तों को जोड़ें',
+    profile_contacts_hashed: 'फ़ोन नंबर केवल आपके डिवाइस पर हैश होते हैं',
+    profile_milestones_header: 'उपलब्धियां',
+    profile_developer_header: 'डेवलपर',
+    profile_design_gallery: 'डिज़ाइन गैलरी',
+    profile_design_gallery_sub: 'सभी कंपोनेंट्स की जांच करें',
+    profile_log_out: 'लॉग आउट',
 
     // ── Settings Screen ──
     settings_title: 'सेटिंग्स',

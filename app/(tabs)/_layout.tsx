@@ -2,6 +2,7 @@ import React from 'react';
 import { View, StyleSheet, Platform } from 'react-native';
 import { Tabs } from 'expo-router';
 import { BlurView } from 'expo-blur';
+import { useTranslation } from '@/lib/i18n';
 import { Colors, ZIndex } from '@/theme';
 
 // ─── Precision thin-line geometric icons (pure Steve Jobs aesthetic) ─────────
@@ -98,6 +99,8 @@ const iconStyles = StyleSheet.create({
 });
 
 export default function TabsLayout() {
+  const { t } = useTranslation();
+
   return (
     <Tabs
       screenOptions={{
@@ -118,21 +121,21 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Today',
+          title: t('tab_today'),
           tabBarIcon: ({ focused }) => <TodayIcon focused={focused} />,
         }}
       />
       <Tabs.Screen
         name="camera"
         options={{
-          title: 'Camera',
+          title: t('tab_camera'),
           tabBarIcon: ({ focused }) => <CameraIcon focused={focused} />,
         }}
       />
       <Tabs.Screen
         name="profile"
         options={{
-          title: 'You',
+          title: t('tab_you'),
           tabBarIcon: ({ focused }) => <ProfileIcon focused={focused} />,
         }}
       />

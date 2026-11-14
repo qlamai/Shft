@@ -142,7 +142,7 @@ export default function ProfileScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         {/* Screen Title */}
         <View style={styles.header}>
-          <AppText variant="largeTitle">You</AppText>
+          <AppText variant="largeTitle">{t('tab_you')}</AppText>
         </View>
 
         {/* User Card */}
@@ -178,8 +178,8 @@ export default function ProfileScreen() {
         <GroupedList>
           <ListRow
             title="shft+"
-            subtitle="Unlimited groups, 1080p, full archive"
-            value={isPlus ? 'shft+ Active' : 'Free'}
+            subtitle={t('profile_plus_features_summary')}
+            value={isPlus ? t('profile_plus_active') : 'Free'}
             showChevron
             onPress={() => {
               void Haptics.selectionAsync().catch(() => {});
@@ -187,7 +187,7 @@ export default function ProfileScreen() {
             }}
           />
           <ListRow
-            title="Edit profile"
+            title={t('profile_edit_profile')}
             showChevron
             onPress={handleEditProfile}
           />
@@ -203,13 +203,13 @@ export default function ProfileScreen() {
             }}
           />
           <ListRow
-            title="Quiet hours"
-            subtitle="Silence non-urgent alerts from 11 PM to 8 AM"
+            title={t('profile_quiet_hours')}
+            subtitle={t('profile_quiet_hours_sub')}
             switchValue={quietHoursEnabled}
             onSwitchChange={handleToggleQuietHours}
           />
           <ListRow
-            title="Settings"
+            title={t('profile_settings')}
             showChevron
             value=""
             onPress={() => {
@@ -221,17 +221,17 @@ export default function ProfileScreen() {
         </GroupedList>
 
         {/* Friends Discovery (Opt-in & Hashed) */}
-        <GroupedList header="FRIENDS">
+        <GroupedList header={t('profile_friends_header')}>
           <ListRow
-            title="Allow friends with my number to find me"
+            title={t('profile_allow_discovery')}
             switchValue={discoverable}
             onSwitchChange={(val) => {
               void handleToggleDiscoverable(val);
             }}
           />
           <ListRow
-            title="Find friends from contacts"
-            subtitle="Phone numbers are hashed on your device"
+            title={t('profile_find_from_contacts')}
+            subtitle={t('profile_contacts_hashed')}
             showChevron
             onPress={() => {
               void Haptics.selectionAsync().catch(() => {});
@@ -243,7 +243,7 @@ export default function ProfileScreen() {
 
         {/* Milestones (plain-text inset grouped list) */}
         {badges && badges.length > 0 && (
-          <GroupedList header="MILESTONES">
+          <GroupedList header={t('profile_milestones_header')}>
             {badges.map((ub, i) => {
               const dateStr = new Date(ub.earned_at).toLocaleDateString('en-IN', {
                 day: 'numeric',
@@ -262,10 +262,10 @@ export default function ProfileScreen() {
         )}
 
         {/* Developer Group */}
-        <GroupedList header="Developer">
+        <GroupedList header={t('profile_developer_header')}>
           <ListRow
-            title="Design gallery"
-            subtitle="Review every component in every state"
+            title={t('profile_design_gallery')}
+            subtitle={t('profile_design_gallery_sub')}
             value="dev/gallery"
             showChevron
             onPress={() => router.push('/dev/gallery')}
@@ -276,7 +276,7 @@ export default function ProfileScreen() {
         {/* Log Out */}
         <GroupedList>
           <ListRow
-            title="Log out"
+            title={t('profile_log_out')}
             destructive
             onPress={handleLogout}
             isLast

@@ -20,6 +20,7 @@ import { Avatar } from '@/components/Avatar';
 import { useMyProfile } from '@/hooks/useProfile';
 import { useMyGroups } from '@/hooks/useGroups';
 import { getGroupToday, type Group } from '@/lib/api';
+import { useTranslation } from '@/lib/i18n';
 import { Colors, Spacing } from '@/theme';
 
 // ─── Camera Outline Icon (Steve Jobs standard thin line) ──────────────────────
@@ -74,6 +75,7 @@ const iconStyles = StyleSheet.create({
 
 export default function CameraScreen() {
   const router = useRouter();
+  const { t } = useTranslation();
   const { data: myProfile, isLoading: profileLoading } = useMyProfile();
   const {
     data: groups,
@@ -172,7 +174,7 @@ export default function CameraScreen() {
           <View style={styles.centerBox}>
             <CameraOutlineIcon />
             <AppText variant="body" color="secondary" style={styles.emptyText}>
-              Not your day. Tomorrow, it could be.
+              {t('camera_not_your_day')}
             </AppText>
           </View>
         ) : eligibleGroups.length === 1 ? (

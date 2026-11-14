@@ -6,7 +6,57 @@
 **iOS buildNumber:** `1`  
 **Runtime Policy:** `appVersion`
 
-This document describes how to build, deploy, update, and manage releases for `shft` on Android (Google Play Console) and iOS (Apple App Store / TestFlight) using EAS (Expo Application Services) and EAS Update.
+This document describes how to deploy the backend services, stitcher video worker, web invite links, and build/submit the native client binaries for `shft` on Android (Google Play Console) and iOS (Apple App Store / TestFlight).
+
+---
+
+## 0. Backend & Infrastructure Deployment
+
+### A. Supabase Database & Migrations
+Ensure all migrations (`0001` through `0007`) and the consolidated schema verification are applied to your Supabase project:
+```powershell
+# Link your remote Supabase project
+npx supabase link --project-ref aiqcxtixbbrmboowrxyg
+
+# Apply all database migrations
+npx supabase db push
+
+# Run the idempotent verification script to verify all tables, RLS policies, and RPCs
+npx supabase db execute --file supabase/VERIFY_ALL.sql
+```
+
+### B. Supabase Edge Functions Deployment
+Deploy the serverless Edge Functions for daily picks, reminder push notifications, AI weekly recaps, storage lifecycles, and RevenueCat webhooks:
+```powershell
+npx supabase functions deploy daily-pick --no-verify-jwt
+npx supabase functions deploy send-reminders --no-verify-jwt
+npx supabase functions deploy notify-picked --no-verify-jwt
+npx supabase functions deploy weekly-recap --no-verify-jwt
+npx supabase functions deploy storage-lifecycle --no-verify-jwt
+npx supabase functions deploy revenuecat-webhook --no-verify-jwt
+```
+
+### C. Video Stitcher Worker (Docker on Render / Railway / Fly.io)
+The worker processes multi-clip stitching, ambient music mixing, and AI subtitles in the cloud:
+```powershell
+# Build Docker image locally to test
+docker build -t shft-video-worker ./worker
+
+# Deploy to Render / Railway / Fly.io:
+# Provide these environment variables to the container:
+# - SUPABASE_URL=https://aiqcxtixbbrmboowrxyg.supabase.co
+# - SUPABASE_SERVICE_ROLE_KEY=<service_role_secret>
+# - OPENAI_API_KEY=<openai_whisper_api_key>
+# - PORT=8080
+```
+
+### D. Web Landing Page & Invite Links (Vercel / Netlify)
+The static web directory (`web/`) hosts smart redirect pages for `https://shft.app/j/{code}` and `/.well-known/apple-app-site-association` / `assetlinks.json`:
+```powershell
+cd web
+npx vercel --prod
+# Or: npx netlify deploy --prod --dir=.
+```
 
 ---
 

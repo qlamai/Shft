@@ -31,7 +31,9 @@
       "infoPlist": {
         "NSCameraUsageDescription": "shft uses the camera to record your day when it's your turn.",
         "NSMicrophoneUsageDescription": "shft records sound with your clips.",
-        "NSPhotoLibraryUsageDescription": "shft lets you choose a profile photo."
+        "NSPhotoLibraryUsageDescription": "shft lets you choose a profile photo.",
+        "NSPhotoLibraryAddUsageDescription": "shft saves your exported vlogs to your camera roll.",
+        "NSContactsUsageDescription": "shft hashes phone numbers on your phone to find friends already on shft."
       }
     },
     "android": {

@@ -210,6 +210,7 @@ const GroupRowItem = React.memo(function GroupRowItem({
   onPressGroup: () => void;
   onPressVlog: (vlogId: string) => void;
 }) {
+  const { t } = useTranslation();
   const { data: status } = useGroupLatestVlogStatus(group.id);
 
   let subtitle = 'Next pick at 9:00';
@@ -221,7 +222,7 @@ const GroupRowItem = React.memo(function GroupRowItem({
     const durStr = `${mins}:${String(secs).padStart(2, '0')}`;
 
     if (status.hasWatched) {
-      subtitle = `${status.authorName}’s day · watched`;
+      subtitle = t('today_author_day_watched', { name: status.authorName ?? '' });
     } else {
       subtitle = `${status.authorName}’s day · ${durStr}`;
       hasUnwatched = true;
@@ -325,7 +326,7 @@ const GroupPostedHero = React.memo(function GroupPostedHero({
 
 export default function TodayScreen() {
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
 
   const { data: myProfile } = useMyProfile();
   const {
@@ -411,14 +412,15 @@ export default function TodayScreen() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const formattedDate = useMemo(() => {
+    const locale = language === 'hi' ? 'hi-IN' : 'en-US';
     return new Date()
-      .toLocaleDateString('en-US', {
+      .toLocaleDateString(locale, {
         weekday: 'long',
         day: 'numeric',
         month: 'long',
       })
       .toUpperCase();
-  }, []);
+  }, [language]);
 
   const { data: onThisDayEntries, refetch: refetchOnThisDay } = useQuery({
     queryKey: ['on-this-day'],
@@ -545,7 +547,7 @@ export default function TodayScreen() {
             <Skeleton width="100%" height={120} borderRadius={12} />
           </View>
         ) : groups && groups.length > 0 ? (
-          <GroupedList header="GROUPS">
+          <GroupedList header={t('today_groups_header')}>
             {groups.map((group) => (
               <GroupRowItem
                 key={group.id}
@@ -565,12 +567,12 @@ export default function TodayScreen() {
               />
             ))}
             <ListRow
-              title="New Group"
+              title={t('today_new_group')}
               showChevron
               onPress={handleOpenCreateSheet}
             />
             <ListRow
-              title="Join with a Code"
+              title={t('today_join_with_code')}
               showChevron
               isLast
               onPress={() => router.push({ pathname: '/join/[code]', params: { code: 'CODE' } })}
@@ -580,15 +582,15 @@ export default function TodayScreen() {
           /* Empty State: No groups yet */
           <View style={styles.emptyCard}>
             <AppText variant="body" color="secondary" style={styles.emptyText}>
-              Start a group. Tomorrow at 9:00, someone is chosen.
+              {t('today_no_groups_desc')}
             </AppText>
             <View style={styles.emptyActions}>
               <PrimaryButton
-                label="New Group"
+                label={t('today_new_group')}
                 onPress={handleOpenCreateSheet}
               />
               <TextButton
-                label="Join with a code"
+                label={t('today_join_with_code')}
                 onPress={() => router.push({ pathname: '/join/[code]', params: { code: 'CODE' } })}
               />
             </View>
@@ -598,7 +600,7 @@ export default function TodayScreen() {
         {/* Recaps (Weekly & December Yearly Wrapped) */}
         {groups &&
           groups.some((g) => g.ai_features_enabled !== false) && (
-            <GroupedList header="RECAPS">
+            <GroupedList header={t('today_recaps_header')}>
               {groups
                 .filter((g) => g.ai_features_enabled !== false)
                 .map((g, idx, arr) => {
@@ -607,7 +609,7 @@ export default function TodayScreen() {
                   return (
                     <React.Fragment key={`recap-${g.id}`}>
                       <ListRow
-                        title={`This week in ${g.name}`}
+                        title={t('today_this_week_in', { group: g.name })}
                         showChevron
                         onPress={() => {
                           void Haptics.selectionAsync().catch(() => {});
@@ -640,14 +642,14 @@ export default function TodayScreen() {
 
         {/* On This Day */}
         {onThisDayEntries && onThisDayEntries.length > 0 && (
-          <GroupedList header="ON THIS DAY">
+          <GroupedList header={t('today_on_this_day_header')}>
             {onThisDayEntries.map((entry, idx) => {
               const labelPrefix =
                 entry.label === 'week'
-                  ? 'One week ago today'
+                  ? t('today_one_week_ago')
                   : entry.label === 'month'
                     ? 'One month ago today'
-                    : 'One year ago today';
+                    : t('today_one_year_ago');
               return (
                 <ListRow
                   key={entry.vlogId}
