@@ -21,6 +21,7 @@ import {
   restoreSubscriptionPurchases,
 } from '@/lib/purchases';
 import { useSubscription } from '@/hooks/useSubscription';
+import { useTranslation } from '@/lib/i18n';
 import { Colors, Radii, Spacing, Typography } from '@/theme';
 
 const BENEFITS = [
@@ -33,6 +34,7 @@ const BENEFITS = [
 
 export default function PlusPaywallScreen() {
   const router = useRouter();
+  const { t } = useTranslation();
   const { isPlus, refetch } = useSubscription();
 
   const [selectedPlan, setSelectedPlan] = useState<'monthly' | 'yearly'>('yearly');
@@ -138,6 +140,8 @@ export default function PlusPaywallScreen() {
           {/* Monthly Card */}
           <Pressable
             onPress={() => handleSelectPlan('monthly')}
+            accessibilityRole="button"
+            accessibilityLabel="Monthly plan, ₹99 per month"
             style={[
               styles.planCard,
               selectedPlan === 'monthly' && styles.planCardSelected,
@@ -157,6 +161,8 @@ export default function PlusPaywallScreen() {
           {/* Yearly Card */}
           <Pressable
             onPress={() => handleSelectPlan('yearly')}
+            accessibilityRole="button"
+            accessibilityLabel="Yearly plan, ₹799 per year, 2 months free"
             style={[
               styles.planCard,
               selectedPlan === 'yearly' && styles.planCardSelected,
@@ -190,7 +196,9 @@ export default function PlusPaywallScreen() {
       {/* Footer Action & Disclosures */}
       <View style={styles.footer}>
         <PrimaryButton
-          label={isProcessing ? 'Processing…' : isPlus ? 'Current Plan' : 'Continue'}
+          label={isProcessing ? 'Processing…' : isPlus ? 'Current Plan' : t('plus_continue')}
+          accessibilityRole="button"
+          accessibilityLabel={isPlus ? 'Current Plan' : t('plus_continue')}
           onPress={handleContinue}
           disabled={isProcessing || isPlus}
           loading={isProcessing}
@@ -198,9 +206,13 @@ export default function PlusPaywallScreen() {
 
         {/* Links */}
         <View style={styles.linksRow}>
-          <Pressable onPress={handleRestore}>
+          <Pressable
+            onPress={handleRestore}
+            accessibilityRole="button"
+            accessibilityLabel={t('plus_restore')}
+          >
             <AppText variant="footnote" color="secondary" style={styles.linkText}>
-              Restore purchases
+              {t('plus_restore')}
             </AppText>
           </Pressable>
           <AppText variant="footnote" color="secondary">

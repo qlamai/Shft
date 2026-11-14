@@ -53,6 +53,7 @@ import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
 import { useHasPlusAccess } from '@/hooks/useSubscription';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
 import { useAppStore } from '@/store/useAppStore';
+import { useTranslation } from '@/lib/i18n';
 import {
   postVlog,
   notifyVlogPosted,
@@ -254,7 +255,11 @@ export default function RecordScreen() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isPosting, setIsPosting] = useState(false);
   const [promptDismissed, setPromptDismissed] = useState(false);
-  const [promptText, setPromptText] = useState<string>(() => getTodayPrompt().en);
+  const { t, language } = useTranslation();
+  const [promptText, setPromptText] = useState<string>(() => {
+    const p = getTodayPrompt();
+    return p[language] || p.en;
+  });
   const [remainingSkips, setRemainingSkips] = useState<number | null>(null);
   const [isSkipping, setIsSkipping] = useState(false);
   const [useMagicCut, setUseMagicCut] = useState(false);
@@ -1125,6 +1130,8 @@ export default function RecordScreen() {
 
                 <IconButton
                   onVideo
+                  accessibilityLabel={torch ? 'Turn torch off' : 'Turn torch on'}
+                  accessibilityRole="button"
                   onPress={() => {
                     void Haptics.selectionAsync().catch(() => {});
                     setTorch((prev) => !prev);
@@ -1165,6 +1172,9 @@ export default function RecordScreen() {
             <View style={styles.rightControls}>
               <IconButton
                 onVideo
+                accessibilityLabel="Flip camera"
+                accessibilityRole="button"
+                accessibilityHint="Switches between front and back camera"
                 onPress={() => {
                   void Haptics.selectionAsync().catch(() => {});
                   setFacing((prev) => (prev === 'back' ? 'front' : 'back'));
@@ -1177,6 +1187,8 @@ export default function RecordScreen() {
 
               <IconButton
                 onVideo
+                accessibilityLabel="Timer delay"
+                accessibilityRole="button"
                 onPress={() => {
                   void Haptics.selectionAsync().catch(() => {});
                   setTimerSec((prev) => (prev === 0 ? 3 : 0));
@@ -1192,6 +1204,9 @@ export default function RecordScreen() {
 
               <IconButton
                 onVideo
+                accessibilityLabel={t('camera_gallery')}
+                accessibilityRole="button"
+                accessibilityHint="Select a video clip from your phone gallery"
                 onPress={() => {
                   void Haptics.selectionAsync().catch(() => {});
                   void handlePickFromGallery();
@@ -1272,7 +1287,9 @@ export default function RecordScreen() {
                     styles.recordOuterRing,
                     totalClipCount >= MAX_CLIPS && { opacity: 0.35 },
                   ]}
-                  accessibilityLabel="Hold to film"
+                  accessibilityLabel={isRecording ? t('camera_release_to_stop') : t('camera_hold_to_record')}
+                  accessibilityRole="button"
+                  accessibilityHint="Hold to record up to 10 seconds"
                 >
                   <Animated.View
                     style={[

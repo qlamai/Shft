@@ -1,6 +1,16 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Localization from 'expo-localization';
+
+function getDefaultLanguage(): 'en' | 'hi' {
+  try {
+    const locales = Localization.getLocales();
+    const primary = locales[0]?.languageCode?.toLowerCase();
+    if (primary === 'hi') return 'hi';
+  } catch {}
+  return 'en';
+}
 
 interface AppState {
   joinIntent: boolean;
@@ -33,6 +43,14 @@ interface AppState {
   // Local persisted dev subscription state (for offline / Expo Go dev testing)
   devPlanOverride: 'free' | 'plus' | null;
   setDevPlanOverride: (plan: 'free' | 'plus' | null) => void;
+
+  // Language setting ('en' = English, 'hi' = Hindi)
+  language: 'en' | 'hi';
+  setLanguage: (lang: 'en' | 'hi') => void;
+
+  // Reduced motion override (null = follow system)
+  reduceMotionOverride: boolean | null;
+  setReduceMotionOverride: (override: boolean | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -74,6 +92,12 @@ export const useAppStore = create<AppState>()(
 
       devPlanOverride: null,
       setDevPlanOverride: (plan) => set({ devPlanOverride: plan }),
+
+      language: getDefaultLanguage(),
+      setLanguage: (language) => set({ language }),
+
+      reduceMotionOverride: null,
+      setReduceMotionOverride: (reduceMotionOverride) => set({ reduceMotionOverride }),
     }),
     {
       name: 'shft-app-store',

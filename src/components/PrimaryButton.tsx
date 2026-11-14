@@ -5,6 +5,7 @@ import {
   ViewStyle,
   ActivityIndicator,
   StyleProp,
+  AccessibilityRole,
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -23,6 +24,9 @@ export interface PrimaryButtonProps {
   loading?: boolean;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  accessibilityLabel?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityHint?: string;
 }
 
 export function PrimaryButton({
@@ -31,6 +35,9 @@ export function PrimaryButton({
   loading = false,
   disabled = false,
   style,
+  accessibilityLabel,
+  accessibilityRole = 'button',
+  accessibilityHint,
 }: PrimaryButtonProps) {
   const opacity = useSharedValue(1);
   const scale = useSharedValue(1);
@@ -58,6 +65,9 @@ export function PrimaryButton({
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={disabled || loading}
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={accessibilityHint}
       style={[
         styles.primary,
         disabled && styles.disabled,

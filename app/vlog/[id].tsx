@@ -49,6 +49,7 @@ import { Haptics } from '@/lib/haptics';
 import { track } from '@/lib/analytics';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
+import { getCachedVideoUri, prefetchVideo } from '@/lib/videoCache';
 import {
   getSignedMediaUrl,
   getVlogSubtitlesCues,
@@ -629,11 +630,16 @@ export default function VlogScreen() {
     if (hasStitched && signedStitchedUrl) {
       if (loadedUrlRef.current === signedStitchedUrl) return;
       loadedUrlRef.current = signedStitchedUrl;
-      void player.replaceAsync({ uri: signedStitchedUrl }).then(() => {
-        player.play();
-      }).catch((err) => {
-        console.warn('[VlogPlayer] Error loading stitched vlog:', err);
-      });
+      void (async () => {
+        const cached = (await getCachedVideoUri(signedStitchedUrl)) || signedStitchedUrl;
+        void player.replaceAsync({ uri: cached }).then(() => {
+          player.play();
+        }).catch((err) => {
+          console.warn('[VlogPlayer] Error loading stitched vlog:', err);
+        });
+        // Cache stitched vlog for fast future playback
+        void prefetchVideo(signedStitchedUrl);
+      })();
       return;
     }
 
@@ -645,10 +651,17 @@ export default function VlogScreen() {
 
     const loadAndPlay = async () => {
       try {
-        const targetUri = cachedLocalUriMapRef.current.get(currentClipUrl) || currentClipUrl;
-        await player.replaceAsync({ uri: targetUri });
+        const cached =
+          (await getCachedVideoUri(currentClipUrl)) ||
+          cachedLocalUriMapRef.current.get(currentClipUrl) ||
+          currentClipUrl;
+        await player.replaceAsync({ uri: cached });
         if (!isCancelled) {
           player.play();
+        }
+        // Pre-fetch next clip
+        if (nextClipItem?.signedUrl) {
+          void prefetchVideo(nextClipItem.signedUrl);
         }
       } catch (err) {
         console.warn('[VlogPlayer] Error in replaceAsync:', err);
@@ -1181,6 +1194,8 @@ export default function VlogScreen() {
                       setCcEnabled((prev) => !prev);
                     }}
                     accessibilityLabel="Toggle subtitles"
+                    accessibilityRole="button"
+                    accessibilityHint="Toggles subtitles on or off"
                     style={[
                       styles.ccBadge,
                       ccEnabled && styles.ccBadgeActive,
@@ -1307,6 +1322,8 @@ export default function VlogScreen() {
                             key={item.key}
                             onPress={() => handleSelectReaction(item.key)}
                             onLongPress={() => openReplyCapture('selfie')}
+                            accessibilityLabel={`React with ${item.key}`}
+                            accessibilityRole="button"
                             style={styles.capsuleIconPressable}
                           >
                             {item.family === 'Feather' ? (

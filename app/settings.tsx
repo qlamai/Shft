@@ -28,10 +28,17 @@ import { useDeleteAccount } from '@/hooks/useSocial';
 import { useSubscription } from '@/hooks/useSubscription';
 import { updateMyQuietHours } from '@/lib/api';
 import { track } from '@/lib/analytics';
+import { useTranslation } from '@/lib/i18n';
+import {
+  clearVideoCache,
+  getVideoCacheSizeBytes,
+  formatBytes,
+} from '@/lib/videoCache';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const { t, language, setLanguage } = useTranslation();
   const { isPlus } = useSubscription();
   const soundsEnabled = useAppStore((state) => state.soundsEnabled);
   const setSoundsEnabled = useAppStore((state) => state.setSoundsEnabled);
@@ -39,6 +46,8 @@ export default function SettingsScreen() {
   const setAnalyticsEnabled = useAppStore((state) => state.setAnalyticsEnabled);
   const quietHoursEnabled = useAppStore((state) => state.quietHoursEnabled);
   const setQuietHoursEnabled = useAppStore((state) => state.setQuietHoursEnabled);
+  const reduceMotionOverride = useAppStore((state) => state.reduceMotionOverride);
+  const setReduceMotionOverride = useAppStore((state) => state.setReduceMotionOverride);
   const resetOnboardingFlags = useAppStore((state) => state.resetOnboardingFlags);
   const clearStuckClips = useUploadStore((state) => state.clearStuckClips);
 
@@ -48,6 +57,20 @@ export default function SettingsScreen() {
   const [deleteConfirmationText, setDeleteConfirmationText] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [cacheSizeText, setCacheSizeText] = useState<string>('0 B');
+
+  React.useEffect(() => {
+    void getVideoCacheSizeBytes().then((bytes) => {
+      setCacheSizeText(formatBytes(bytes));
+    });
+  }, []);
+
+  const handleClearCache = async () => {
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    const freed = await clearVideoCache();
+    setCacheSizeText('0 B');
+    setToastMessage(t('settings_cache_cleared', { size: formatBytes(freed) }));
+  };
 
   const handleOpenSystemSettings = () => {
     void Haptics.selectionAsync().catch(() => {});
@@ -161,7 +184,27 @@ export default function SettingsScreen() {
         </GroupedList>
 
         {/* Preferences Group */}
-        <GroupedList header="Preferences">
+        <GroupedList header={t('settings_preferences')}>
+          <ListRow
+            title={t('settings_language')}
+            value={language === 'hi' ? t('profile_language_hi') : t('profile_language_en')}
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              const next = language === 'hi' ? 'en' : 'hi';
+              setLanguage(next);
+              setToastMessage(next === 'hi' ? 'भाषा: हिन्दी' : 'Language: English');
+            }}
+          />
+          <ListRow
+            title={t('settings_reduce_motion')}
+            subtitle={t('settings_reduce_motion_desc')}
+            switchValue={reduceMotionOverride === true}
+            onSwitchChange={(val) => {
+              void Haptics.selectionAsync().catch(() => {});
+              setReduceMotionOverride(val);
+            }}
+          />
           <ListRow
             title="Notifications"
             subtitle="System permissions and alerts"
@@ -169,16 +212,22 @@ export default function SettingsScreen() {
             onPress={handleOpenSystemSettings}
           />
           <ListRow
-            title="Quiet hours"
+            title={t('settings_quiet_hours')}
             subtitle="11 PM – 8 AM local time"
             switchValue={quietHoursEnabled}
             onSwitchChange={handleToggleQuietHours}
           />
           <ListRow
-            title="Sounds"
+            title={t('settings_sounds')}
             subtitle="Play a soft tone on daily reveals"
             switchValue={soundsEnabled}
             onSwitchChange={handleToggleSounds}
+          />
+          <ListRow
+            title={t('settings_clear_cache')}
+            value={cacheSizeText}
+            showChevron
+            onPress={handleClearCache}
           />
           <ListRow
             title="Analytics"

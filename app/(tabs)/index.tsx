@@ -41,6 +41,9 @@ import { useSubscription } from '@/hooks/useSubscription';
 import { getGroupToday, getOnThisDay, type Group } from '@/lib/api';
 import { track } from '@/lib/analytics';
 import { useAppStore } from '@/store/useAppStore';
+import { useTranslation } from '@/lib/i18n';
+import { prefetchVideo } from '@/lib/videoCache';
+import { updateWidgetData } from '@/lib/widgetBridge';
 import { Colors, Spacing, Radii } from '@/theme';
 
 const MUTED_COLORS = [
@@ -56,7 +59,7 @@ const MUTED_COLORS = [
 
 // ─── Individual Live Pick Hero Card for a Group ──────────────────────────────
 
-function GroupLiveHero({
+const GroupLiveHero = React.memo(function GroupLiveHero({
   group,
   currentUserId,
   onPressFilm,
@@ -194,11 +197,11 @@ function GroupLiveHero({
       </HeroCard>
     </View>
   );
-}
+});
 
 // ─── Individual Group Row with Live Unwatched Status ─────────────────────────
 
-function GroupRowItem({
+const GroupRowItem = React.memo(function GroupRowItem({
   group,
   onPressGroup,
   onPressVlog,
@@ -225,6 +228,13 @@ function GroupRowItem({
     }
   }
 
+  // Pre-fetch first clip/stitched vlog of unwatched groups
+  useEffect(() => {
+    if (status?.firstVideoSignedUrl && hasUnwatched) {
+      void prefetchVideo(status.firstVideoSignedUrl);
+    }
+  }, [status?.firstVideoSignedUrl, hasUnwatched]);
+
   const handlePress = () => {
     if (hasUnwatched && status?.vlogId) {
       onPressVlog(status.vlogId);
@@ -250,11 +260,11 @@ function GroupRowItem({
       onPress={handlePress}
     />
   );
-}
+});
 
 // ─── Posted Vlog Hero Card for Today ──────────────────────────────────────────
 
-function GroupPostedHero({
+const GroupPostedHero = React.memo(function GroupPostedHero({
   group,
   currentUserId,
   onPressVlog,
@@ -266,6 +276,13 @@ function GroupPostedHero({
   const { data: today } = useGroupToday(group.id);
   const { data: status } = useGroupLatestVlogStatus(group.id);
   const { data: members } = useGroupMembers(group.id);
+
+  // Pre-fetch stitched video for instant playback
+  useEffect(() => {
+    if (status?.firstVideoSignedUrl) {
+      void prefetchVideo(status.firstVideoSignedUrl);
+    }
+  }, [status?.firstVideoSignedUrl]);
 
   // Render when today's vlog is posted and not yet watched
   if (!today || today.status !== 'posted' || !status?.vlogId || status.hasWatched) {
@@ -302,12 +319,13 @@ function GroupPostedHero({
       </HeroCard>
     </View>
   );
-}
+});
 
 // ─── Today Screen ────────────────────────────────────────────────────────────
 
 export default function TodayScreen() {
   const router = useRouter();
+  const { t } = useTranslation();
 
   const { data: myProfile } = useMyProfile();
   const {
@@ -319,6 +337,30 @@ export default function TodayScreen() {
   const { isPlus } = useSubscription();
 
   const [refreshing, setRefreshing] = useState(false);
+
+  // Sync today's widget data for native home/lock-screen extensions
+  useEffect(() => {
+    if (!groups || groups.length === 0) {
+      void updateWidgetData({
+        groupId: '',
+        groupName: 'shft',
+        status: 'none',
+        statusText: t('today_no_groups'),
+        authorName: '',
+        updatedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    const primary = groups[0];
+    void updateWidgetData({
+      groupId: primary.id,
+      groupName: primary.name,
+      status: 'filming',
+      statusText: `${primary.name}: ${t('today_title')}`,
+      authorName: myProfile?.name ?? 'Member',
+      updatedAt: new Date().toISOString(),
+    });
+  }, [groups, myProfile, t]);
 
   // Unseen reveal auto-open
   const isPickSeen = useAppStore((state) => state.isPickSeen);
@@ -454,7 +496,7 @@ export default function TodayScreen() {
               {formattedDate}
             </AppText>
             <AppText variant="largeTitle" style={styles.title}>
-              Today
+              {t('today_title')}
             </AppText>
           </View>
           <Pressable

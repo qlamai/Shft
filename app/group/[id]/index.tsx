@@ -468,6 +468,8 @@ export default function GroupScreen() {
                     return (
                       <Pressable
                         key={day.pickDate || day.pickId}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Today filming by ${day.authorName ?? 'member'}`}
                         onPress={() => {
                           if (isMe) {
                             router.push({
@@ -540,6 +542,8 @@ export default function GroupScreen() {
                     return (
                       <Pressable
                         key={day.pickDate || day.pickId}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Vlog for ${formatTileDate(day.pickDate)}`}
                         onPress={() => {
                           if (targetVlogId) {
                             router.push({

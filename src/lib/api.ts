@@ -398,6 +398,7 @@ export interface GroupLatestVlogStatus {
   hasWatched: boolean;
   postedAt: string | null;
   coverSignedUrl?: string | null;
+  firstVideoSignedUrl?: string | null;
 }
 
 export async function getGroupLatestVlogStatus(
@@ -531,6 +532,18 @@ export async function getGroupLatestVlogStatus(
 
   const hasWatched = Boolean(views && views.length > 0);
 
+  // 6. Sign first video or stitched vlog for prefetching
+  let firstVideoSignedUrl: string | null = null;
+  const videoTarget = v.stitched_path;
+  if (videoTarget) {
+    try {
+      const { data: signedVid } = await supabase.storage
+        .from('clips')
+        .createSignedUrl(videoTarget, 3600);
+      firstVideoSignedUrl = signedVid?.signedUrl ?? null;
+    } catch {}
+  }
+
   return {
     vlogId: v.id,
     pickId: v.pick_id,
@@ -539,6 +552,7 @@ export async function getGroupLatestVlogStatus(
     hasWatched,
     postedAt: v.posted_at,
     coverSignedUrl,
+    firstVideoSignedUrl,
   };
 }
 

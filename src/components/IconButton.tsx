@@ -1,5 +1,11 @@
 import React, { useCallback } from 'react';
-import { Pressable, StyleSheet, ViewStyle, StyleProp } from 'react-native';
+import {
+  Pressable,
+  StyleSheet,
+  ViewStyle,
+  StyleProp,
+  AccessibilityRole,
+} from 'react-native';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -18,6 +24,9 @@ export interface IconButtonProps {
   onVideo?: boolean;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  accessibilityLabel?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityHint?: string;
 }
 
 export function IconButton({
@@ -26,6 +35,9 @@ export function IconButton({
   onVideo = false,
   disabled = false,
   style,
+  accessibilityLabel,
+  accessibilityRole = 'button',
+  accessibilityHint,
 }: IconButtonProps) {
   const opacity = useSharedValue(1);
   const scale = useSharedValue(1);
@@ -53,6 +65,9 @@ export function IconButton({
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={disabled}
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       hitSlop={HitSlop}
       style={[
         styles.base,

@@ -16,6 +16,7 @@ import Animated, {
   useAnimatedStyle,
   withTiming,
   withDelay,
+  useReducedMotion,
 } from 'react-native-reanimated';
 import { createAudioPlayer } from 'expo-audio';
 
@@ -29,6 +30,7 @@ import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 import { track } from '@/lib/analytics';
 import { getTodayPrompt } from '@/lib/prompts';
+import { useTranslation } from '@/lib/i18n';
 import {
   skipTurn,
   notifyPicked,
@@ -44,18 +46,24 @@ import { Colors, Spacing, Radii } from '@/theme';
 export default function RevealScreen() {
   const router = useRouter();
   const { pickId } = useLocalSearchParams<{ pickId: string }>();
+  const { t, language } = useTranslation();
 
   const { data: myProfile } = useMyProfile();
   const { data: pick, isLoading } = useDailyPick(pickId ?? '');
 
   const soundsEnabled = useAppStore((state) => state.soundsEnabled);
   const markPickSeen = useAppStore((state) => state.markPickSeen);
+  const reduceMotionOverride = useAppStore((state) => state.reduceMotionOverride);
+  const systemReducedMotion = useReducedMotion();
+  const reduceMotion = reduceMotionOverride !== null ? reduceMotionOverride : Boolean(systemReducedMotion);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [reduceMotion, setReduceMotion] = useState(false);
   const [remainingSkips, setRemainingSkips] = useState<number | null>(null);
   const [isSkipping, setIsSkipping] = useState(false);
-  const [promptText, setPromptText] = useState<string>(() => getTodayPrompt().en);
+  const [promptText, setPromptText] = useState<string>(() => {
+    const p = getTodayPrompt();
+    return p[language] || p.en;
+  });
   const passSheetRef = useRef<BottomSheetModal>(null);
 
   // Mark pick as seen so it does not auto-open again
@@ -67,20 +75,10 @@ export default function RevealScreen() {
     }
   }, [pickId, pick, myProfile, markPickSeen]);
 
-  // Check accessibility reduce motion setting
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    const sub = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReduceMotion,
-    );
-    return () => sub.remove();
-  }, []);
-
   const isMe = pick?.user_id === myProfile?.id;
   const groupName = pick?.groups?.name ?? 'Group';
   const pickedProfile = pick?.profiles;
-  const pickedName = isMe ? 'you' : pickedProfile?.name ?? 'Someone';
+  const pickedName = isMe ? (language === 'hi' ? 'आप' : 'you') : pickedProfile?.name ?? 'Someone';
   const pickedAvatar = isMe
     ? myProfile?.avatar_url
     : pickedProfile?.avatar_url;
@@ -89,13 +87,14 @@ export default function RevealScreen() {
   const dayOfWeek = useMemo(() => {
     if (!pick?.pick_date) return '';
     const dateObj = new Date(`${pick.pick_date}T00:00:00`);
-    return new Intl.DateTimeFormat('en-US', {
+    const locale = language === 'hi' ? 'hi-IN' : 'en-US';
+    return new Intl.DateTimeFormat(locale, {
       weekday: 'long',
       timeZone: 'Asia/Kolkata',
     })
       .format(dateObj)
       .toUpperCase();
-  }, [pick?.pick_date]);
+  }, [pick?.pick_date, language]);
 
   const overlineText = `${groupName.toUpperCase()} · ${dayOfWeek}`;
 
@@ -104,10 +103,10 @@ export default function RevealScreen() {
     if (!pick?.group_id) return;
     const tz = pick.groups?.timezone ?? 'Asia/Kolkata';
     const aiEnabled = pick.groups?.ai_features_enabled ?? true;
-    void getPersonalisedGroupPrompt(pick.group_id, aiEnabled, tz, 'en').then((text) => {
+    void getPersonalisedGroupPrompt(pick.group_id, aiEnabled, tz, language).then((text) => {
       if (text) setPromptText(text);
     });
-  }, [pick?.group_id, pick?.groups?.timezone, pick?.groups?.ai_features_enabled]);
+  }, [pick?.group_id, pick?.groups?.timezone, pick?.groups?.ai_features_enabled, language]);
 
   // Compute remaining skips this week when it is the user's turn
   useEffect(() => {
@@ -325,7 +324,10 @@ export default function RevealScreen() {
         {isMe ? (
           <>
             <PrimaryButton
-              label="Start Filming"
+              label={t('today_start_filming')}
+              accessibilityLabel={t('today_start_filming')}
+              accessibilityRole="button"
+              accessibilityHint="Opens camera to record up to 10 clips before midnight"
               onPress={() => {
                 router.replace({
                   pathname: '/record/[groupId]',
@@ -337,7 +339,13 @@ export default function RevealScreen() {
               (remainingSkips === null || remainingSkips > 0) && (
               <View style={styles.passButtonWrapper}>
                 <TextButton
-                  label={`Pass my turn · ${remainingSkips ?? pick.groups?.skips_per_week ?? 1} left this week`}
+                  label={
+                    language === 'hi'
+                      ? `बारी छोड़ें · ${remainingSkips ?? pick.groups?.skips_per_week ?? 1} बाकी`
+                      : `Pass my turn · ${remainingSkips ?? pick.groups?.skips_per_week ?? 1} left this week`
+                  }
+                  accessibilityLabel="Pass turn to another member"
+                  accessibilityRole="button"
                   onPress={() => {
                     void Haptics.selectionAsync().catch(() => {});
                     passSheetRef.current?.present();
@@ -348,7 +356,9 @@ export default function RevealScreen() {
           </>
         ) : (
           <PrimaryButton
-            label="OK"
+            label={t('got_it')}
+            accessibilityLabel={t('got_it')}
+            accessibilityRole="button"
             onPress={() => router.replace('/(tabs)')}
           />
         )}

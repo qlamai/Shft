@@ -4,6 +4,7 @@ import {
   StyleSheet,
   ViewStyle,
   StyleProp,
+  AccessibilityRole,
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -21,6 +22,9 @@ export interface TextButtonProps {
   onPress: () => void;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  accessibilityLabel?: string;
+  accessibilityRole?: AccessibilityRole;
+  accessibilityHint?: string;
 }
 
 export function TextButton({
@@ -28,6 +32,9 @@ export function TextButton({
   onPress,
   disabled = false,
   style,
+  accessibilityLabel,
+  accessibilityRole = 'button',
+  accessibilityHint,
 }: TextButtonProps) {
   const opacity = useSharedValue(1);
   const scale = useSharedValue(1);
@@ -55,6 +62,9 @@ export function TextButton({
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={disabled}
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={accessibilityHint}
       style={[styles.text, disabled && styles.disabled, animatedStyle, style]}
     >
       <AppText variant="subhead" color="secondary" numberOfLines={1}>

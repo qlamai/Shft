@@ -24,11 +24,13 @@ import {
   updateMyQuietHours,
 } from '@/lib/api';
 import { useAppStore } from '@/store/useAppStore';
+import { useTranslation } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function ProfileScreen() {
   const router = useRouter();
+  const { t, language, setLanguage } = useTranslation();
   const { data: profile, isLoading } = useMyProfile();
   const { isPlus } = useSubscription();
   const { data: badges } = useQuery({
@@ -188,6 +190,17 @@ export default function ProfileScreen() {
             title="Edit profile"
             showChevron
             onPress={handleEditProfile}
+          />
+          <ListRow
+            title={t('profile_language')}
+            value={language === 'hi' ? t('profile_language_hi') : t('profile_language_en')}
+            showChevron
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              const next = language === 'hi' ? 'en' : 'hi';
+              setLanguage(next);
+              setToastMessage(next === 'hi' ? 'भाषा: हिन्दी' : 'Language: English');
+            }}
           />
           <ListRow
             title="Quiet hours"
