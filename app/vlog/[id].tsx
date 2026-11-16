@@ -1671,7 +1671,7 @@ const styles = StyleSheet.create({
   },
   // Gesture + HUD absolute layers
   gestureLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill as object,
     zIndex: 1,
   },
   hudTop: {

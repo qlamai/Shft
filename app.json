@@ -10,7 +10,8 @@
       "policy": "appVersion"
     },
     "updates": {
-      "fallbackToCacheTimeout": 0
+      "fallbackToCacheTimeout": 0,
+      "url": "https://u.expo.dev/00f893eb-6c41-4e34-b239-532fd5561959"
     },
     "assetBundlePatterns": [
       "**/*"
