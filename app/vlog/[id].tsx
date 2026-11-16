@@ -140,7 +140,7 @@ export default function VlogScreen() {
     isPreparing,
     toastMessage: shareToast,
     clearToast: clearShareToast,
-    handleShare,
+    handleShare: performShare,
     cancelShare,
   } = useShareVlog(vlog, clips);
 
@@ -305,6 +305,37 @@ export default function VlogScreen() {
   const player = useVideoPlayer(initialUrl, (p) => {
     p.loop = false;
   });
+
+  // Pause player immediately on share and resume on close (if not on end card)
+  const handleShare = useCallback(async () => {
+    try {
+      player.pause();
+    } catch {
+      // ignore
+    }
+    try {
+      await performShare();
+    } finally {
+      if (!isEnded) {
+        try {
+          player.play();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [player, performShare, isEnded]);
+
+  const handleCancelShare = useCallback(() => {
+    cancelShare();
+    if (!isEnded) {
+      try {
+        player.play();
+      } catch {
+        // ignore
+      }
+    }
+  }, [cancelShare, isEnded, player]);
 
   const loadedUrlRef = useRef<string | null>(null);
   const currentClipUrl = clipList[currentClipIndex]?.signedUrl;
@@ -756,7 +787,10 @@ export default function VlogScreen() {
     startControlsTimer();
   }, [player, startControlsTimer]);
 
-  const handleTap = useCallback((x: number) => {
+  const handleTap = useCallback((x: number, y: number) => {
+    // HUD tap exclusion zone: ignore taps in top (< 120) or bottom (> SCREEN_HEIGHT - 130) bars
+    if (y < 120 || y > SCREEN_HEIGHT - 130) return;
+
     // Swallow tap if a HUD button was pressed within the last 300 ms
     if (Date.now() - lastHudTouchAtRef.current < 300) return;
     setShowReactionCapsule(false);
@@ -774,7 +808,7 @@ export default function VlogScreen() {
     .runOnJS(true)
     .maxDuration(250)
     .onEnd((e) => {
-      handleTap(e.x);
+      handleTap(e.x, e.y);
     });
 
   const longPressGesture = Gesture.LongPress()
@@ -806,9 +840,18 @@ export default function VlogScreen() {
   );
 
   // ─── Reactions Logic ───────────────────────────────────────────────────────
+  const [optimisticReaction, setOptimisticReaction] = useState<{ emoji: string | null } | null>(null);
+
+  useEffect(() => {
+    setOptimisticReaction(null);
+  }, [reactions]);
+
   const myReaction = useMemo(() => {
     return reactions.find((r) => r.user_id === myProfile?.id);
   }, [reactions, myProfile?.id]);
+
+  const effectiveEmoji = optimisticReaction !== null ? optimisticReaction.emoji : myReaction?.emoji;
+  const isHearted = effectiveEmoji === 'heart';
 
   const triggerReactionAnimation = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -820,10 +863,18 @@ export default function VlogScreen() {
 
   const handleTapHeart = () => {
     triggerReactionAnimation();
-    if (myReaction?.emoji === 'heart') {
-      unreactMutation.mutate({ vlogId: actualVlogId, emoji: 'heart' });
+    if (isHearted) {
+      setOptimisticReaction({ emoji: null });
+      unreactMutation.mutate(
+        { vlogId: actualVlogId, emoji: 'heart' },
+        { onError: () => setOptimisticReaction(null) },
+      );
     } else {
-      reactMutation.mutate({ vlogId: actualVlogId, emoji: 'heart' });
+      setOptimisticReaction({ emoji: 'heart' });
+      reactMutation.mutate(
+        { vlogId: actualVlogId, emoji: 'heart' },
+        { onError: () => setOptimisticReaction(null) },
+      );
       void track('reaction_added', { vlogId: actualVlogId, reactionType: 'heart' });
     }
   };
@@ -831,10 +882,18 @@ export default function VlogScreen() {
   const handleSelectReaction = (key: string) => {
     setShowReactionCapsule(false);
     triggerReactionAnimation();
-    if (myReaction?.emoji === key) {
-      unreactMutation.mutate({ vlogId: actualVlogId, emoji: key });
+    if (effectiveEmoji === key) {
+      setOptimisticReaction({ emoji: null });
+      unreactMutation.mutate(
+        { vlogId: actualVlogId, emoji: key },
+        { onError: () => setOptimisticReaction(null) },
+      );
     } else {
-      reactMutation.mutate({ vlogId: actualVlogId, emoji: key });
+      setOptimisticReaction({ emoji: key });
+      reactMutation.mutate(
+        { vlogId: actualVlogId, emoji: key },
+        { onError: () => setOptimisticReaction(null) },
+      );
       void track('reaction_added', { vlogId: actualVlogId, reactionType: key });
     }
   };
@@ -1324,6 +1383,7 @@ export default function VlogScreen() {
             {/* Heart Line Icon with Long-press Capsule */}
             <View style={styles.reactionAnchor}>
               <Pressable
+                hitSlop={12}
                 onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
                 onPress={handleTapHeart}
                 onLongPress={() => {
@@ -1332,67 +1392,72 @@ export default function VlogScreen() {
                 }}
                 style={styles.heartButton}
               >
-                  <Animated.View style={animatedHeartStyle}>
-                    <Feather
-                      name="heart"
-                      size={26}
-                      color={
-                        myReaction?.emoji === 'heart'
-                          ? '#FF3B30'
-                          : Colors.textPrimary
-                      }
-                    />
-                  </Animated.View>
-                </Pressable>
+                <Animated.View style={animatedHeartStyle}>
+                  <Feather
+                    name="heart"
+                    size={26}
+                    color={
+                      isHearted
+                        ? '#FF3B30'
+                        : Colors.textPrimary
+                    }
+                  />
+                </Animated.View>
+              </Pressable>
 
-                {/* Frosted Capsule with 4 Line Icons */}
-                {showReactionCapsule ? (
-                  <View style={styles.capsuleWrapper}>
-                    <BlurView intensity={90} tint="dark" style={styles.reactionCapsule}>
-                      {REACTION_ICONS.map((item) => {
-                        const isSelected = myReaction?.emoji === item.key;
-                        return (
-                          <Pressable
-                            key={item.key}
-                            onPress={() => handleSelectReaction(item.key)}
-                            onLongPress={() => openReplyCapture('selfie')}
-                            accessibilityLabel={`React with ${item.key}`}
-                            accessibilityRole="button"
-                            style={styles.capsuleIconPressable}
-                          >
-                            {item.family === 'Feather' ? (
-                              <Feather
-                                name={item.outline as any}
-                                size={22}
-                                color={isSelected ? item.color : Colors.textPrimary}
-                              />
-                            ) : (
-                              <Ionicons
-                                name={(isSelected ? item.filled : item.outline) as any}
-                                size={24}
-                                color={isSelected ? item.color : Colors.textPrimary}
-                              />
-                            )}
-                          </Pressable>
-                        );
-                      })}
-                      <Pressable
-                        onPress={() => openReplyCapture('selfie')}
-                        accessibilityLabel="React with a selfie"
-                        style={styles.capsuleIconPressable}
-                      >
-                        <Feather name="camera" size={20} color={Colors.textPrimary} />
-                      </Pressable>
-                    </BlurView>
-                  </View>
-                ) : null}
-              </View>
-            </Animated.View>
-          </>
-        )}
+              {/* Frosted Capsule with 4 Line Icons */}
+              {showReactionCapsule ? (
+                <View style={styles.capsuleWrapper}>
+                  <BlurView intensity={90} tint="dark" style={styles.reactionCapsule}>
+                    {REACTION_ICONS.map((item) => {
+                      const isSelected = effectiveEmoji === item.key;
+                      return (
+                        <Pressable
+                          key={item.key}
+                          onPress={() => handleSelectReaction(item.key)}
+                          onLongPress={() => openReplyCapture('selfie')}
+                          accessibilityLabel={`React with ${item.key}`}
+                          accessibilityRole="button"
+                          style={styles.capsuleIconPressable}
+                        >
+                          {item.family === 'Feather' ? (
+                            <Feather
+                              name={item.outline as any}
+                              size={22}
+                              color={isSelected ? item.color : Colors.textPrimary}
+                            />
+                          ) : (
+                            <Ionicons
+                              name={(isSelected ? item.filled : item.outline) as any}
+                              size={24}
+                              color={isSelected ? item.color : Colors.textPrimary}
+                            />
+                          )}
+                        </Pressable>
+                      );
+                    })}
+                    <Pressable
+                      onPress={() => openReplyCapture('selfie')}
+                      accessibilityLabel="React with a selfie"
+                      style={styles.capsuleIconPressable}
+                    >
+                      <Feather name="camera" size={20} color={Colors.textPrimary} />
+                    </Pressable>
+                  </BlurView>
+                </View>
+              ) : null}
+            </View>
+          </Animated.View>
+        </>
+      )}
 
       {/* ─── COMMENTS BOTTOM SHEET ─────────────────────────────────────────── */}
-      <Sheet ref={commentsSheetRef} snapPoints={['65%', '90%']}>
+      <Sheet
+        ref={commentsSheetRef}
+        snapPoints={['65%', '90%']}
+        index={0}
+        enablePanDownToClose={true}
+      >
         <View style={styles.sheetHeader}>
           <AppText variant="title2">Comments</AppText>
           <AppText variant="footnote" color="secondary">
@@ -1620,7 +1685,7 @@ export default function VlogScreen() {
         onError={(err) => setToastMessage(err)}
       />
 
-      <PreparingVideoModal visible={isPreparing} onCancel={cancelShare} />
+      <PreparingVideoModal visible={isPreparing} onCancel={handleCancelShare} />
 
       {toastMessage || shareToast ? (
         <Toast
@@ -1774,8 +1839,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   heartButton: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },

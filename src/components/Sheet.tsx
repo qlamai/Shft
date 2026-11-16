@@ -14,10 +14,22 @@ export interface SheetProps {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   onDismiss?: () => void;
+  index?: number;
+  enablePanDownToClose?: boolean;
 }
 
 export const Sheet = forwardRef<BottomSheetModal, SheetProps>(
-  ({ snapPoints = ['50%'], children, style, onDismiss }, ref) => {
+  (
+    {
+      snapPoints = ['50%'],
+      children,
+      style,
+      onDismiss,
+      index = 0,
+      enablePanDownToClose = true,
+    },
+    ref,
+  ) => {
     const renderBackdrop = useCallback(
       (props: BottomSheetBackdropProps) => (
         <BottomSheetBackdrop
@@ -33,7 +45,9 @@ export const Sheet = forwardRef<BottomSheetModal, SheetProps>(
     return (
       <BottomSheetModal
         ref={ref}
+        index={index}
         snapPoints={snapPoints}
+        enablePanDownToClose={enablePanDownToClose}
         onDismiss={onDismiss}
         backdropComponent={renderBackdrop}
         backgroundComponent={({ style: bgStyle }) => (

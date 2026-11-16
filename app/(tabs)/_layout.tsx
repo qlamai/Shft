@@ -2,6 +2,7 @@ import React from 'react';
 import { View, StyleSheet, Platform } from 'react-native';
 import { Tabs } from 'expo-router';
 import { BlurView } from 'expo-blur';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from '@/lib/i18n';
 import { Colors, ZIndex } from '@/theme';
 
@@ -100,12 +101,19 @@ const iconStyles = StyleSheet.create({
 
 export default function TabsLayout() {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
 
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarStyle: styles.tabBar,
+        tabBarStyle: [
+          styles.tabBar,
+          {
+            height: 56 + insets.bottom,
+            paddingBottom: Math.max(insets.bottom, 8),
+          },
+        ],
         tabBarBackground: () => (
           <BlurView
             intensity={90}
@@ -151,8 +159,6 @@ const styles = StyleSheet.create({
     borderTopColor: Colors.hairline,
     elevation: 0,
     zIndex: ZIndex.tabBar,
-    height: 60,
-    paddingBottom: 6,
     paddingTop: 6,
   },
   tabLabel: {
