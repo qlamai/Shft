@@ -36,10 +36,20 @@ const isExpoGo =
   Constants.appOwnership === AppOwnership.Expo ||
   Constants.appOwnership === 'expo';
 
-const apiKey = Platform.select({
+const rawApiKey = Platform.select({
   ios: process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY,
   android: process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY,
 });
+
+const isPlaceholderKey =
+  !rawApiKey ||
+  rawApiKey.trim() === '' ||
+  rawApiKey.includes('placeholder') ||
+  rawApiKey.includes('your_') ||
+  (rawApiKey.startsWith('appl_') && rawApiKey.length < 15) ||
+  (rawApiKey.startsWith('goog_') && rawApiKey.length < 15);
+
+const apiKey = isPlaceholderKey ? null : rawApiKey.trim();
 
 let PurchasesModule: typeof import('react-native-purchases').default | null = null;
 if (!isExpoGo && apiKey) {

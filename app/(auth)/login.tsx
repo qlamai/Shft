@@ -17,7 +17,7 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
-import { supabase } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { Colors, Spacing } from '@/theme';
 
 type AuthMode = 'email' | 'phone';
@@ -53,11 +53,15 @@ export default function LoginScreen() {
 
   const handleModeChange = (nextMode: AuthMode) => {
     if (nextMode === mode) return;
-    void Haptics.selectionAsync().catch(() => {});
+    void Haptics.selectionAsync().catch(() => { });
     setMode(nextMode);
   };
 
   const handleSendCode = async () => {
+    if (!isSupabaseConfigured) {
+      showToast('Configuration missing: Set EXPO_PUBLIC_SUPABASE_URL and KEY.');
+      return;
+    }
     if (mode === 'phone') {
       const e164 = normalizeE164(phone, countryPrefix);
       if (!/^\+[1-9]\d{7,14}$/.test(e164)) {
@@ -156,6 +160,14 @@ export default function LoginScreen() {
 
             {/* Content */}
             <View style={styles.content}>
+              {!isSupabaseConfigured && (
+                <View style={styles.configBanner}>
+                  <AppText variant="subhead" style={styles.configBannerText}>
+                    Backend configuration missing. Add EXPO_PUBLIC_SUPABASE_URL to your build environment.
+                  </AppText>
+                </View>
+              )}
+
               {/* Calm Email / Phone Toggle */}
               <View style={styles.segmentedControl}>
                 <Pressable
@@ -365,5 +377,18 @@ const styles = StyleSheet.create({
   },
   footer: {
     paddingBottom: Spacing.m,
+  },
+  configBanner: {
+    backgroundColor: '#1C1C1E',
+    borderColor: Colors.amber,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: Spacing.m,
+    marginBottom: Spacing.m,
+  },
+  configBannerText: {
+    color: Colors.amber,
+    textAlign: 'center',
+    lineHeight: 20,
   },
 });

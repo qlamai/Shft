@@ -12,7 +12,10 @@
       "channel": "preview",
       "android": {
         "buildType": "apk"
-      }
+      },"env": {
+    "EXPO_PUBLIC_SUPABASE_URL": "https://aiqcxtixbbrmboowrxyg.supabase.co",
+    "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_GqNULGzoMP0l9_AvPTjv4g_BkF99_VW"
+  }
     },
     "production": {
       "autoIncrement": true,

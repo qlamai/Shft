@@ -3,8 +3,25 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from '@/types/database';
 
-const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
-const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+const rawUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
+const rawAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
+
+export const isSupabaseConfigured = Boolean(
+  rawUrl &&
+  rawAnonKey &&
+  rawUrl.trim() !== '' &&
+  rawAnonKey.trim() !== '' &&
+  rawUrl.startsWith('http') &&
+  !rawUrl.includes('your-project')
+);
+
+// Safe fallback prevents createClient from throwing at module evaluation time if env is missing
+const supabaseUrl = isSupabaseConfigured
+  ? rawUrl!
+  : 'https://placeholder.supabase.co';
+const supabaseAnonKey = isSupabaseConfigured
+  ? rawAnonKey!
+  : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.placeholder';
 
 export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   auth: {

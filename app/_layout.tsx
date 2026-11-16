@@ -1,6 +1,6 @@
 import 'react-native-url-polyfill/auto';
 import React, { useEffect } from 'react';
-import { Platform } from 'react-native';
+import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
 import { Stack, SplashScreen, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -16,6 +16,7 @@ import {
 } from '@expo-google-fonts/inter';
 import { supabase } from '@/lib/supabase';
 import { syncPushToken, setupNotificationListeners } from '@/lib/notifications';
+import { initVideoCache } from '@/lib/videoCache';
 import { initSentry } from '@/lib/sentry';
 import { OfflineBar } from '@/components/OfflineBar';
 import { Colors } from '@/theme';
@@ -23,8 +24,8 @@ import { Colors } from '@/theme';
 // Initialize safe crash reporting
 initSentry();
 
-// Keep splash screen visible while fonts load
-SplashScreen.preventAutoHideAsync();
+// Keep splash screen visible while fonts load (swallow rejection if native splash isn't active)
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -35,57 +36,163 @@ const queryClient = new QueryClient({
   },
 });
 
+// ─── Root Error Boundary (Steve Jobs Standard: Calm, Black, Informative) ──────
+
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: Error | null;
+}
+
+class RootErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  constructor(props: ErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    console.error('[RootErrorBoundary] Uncaught startup error:', error, errorInfo);
+    // Unconditionally hide native splash so user sees the recovery screen
+    SplashScreen.hideAsync().catch(() => {});
+  }
+
+  handleReload = () => {
+    this.setState({ hasError: false, error: null });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={errorBoundaryStyles.container}>
+          <Text style={errorBoundaryStyles.title}>Something went wrong</Text>
+          <Text style={errorBoundaryStyles.message}>
+            {this.state.error?.message || 'An unexpected startup error occurred.'}
+          </Text>
+          <Pressable style={errorBoundaryStyles.button} onPress={this.handleReload}>
+            <Text style={errorBoundaryStyles.buttonText}>Reload</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const errorBoundaryStyles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#000000',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  title: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '600',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  message: {
+    color: '#8E8E93',
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginBottom: 24,
+  },
+  button: {
+    backgroundColor: '#1C1C1E',
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2C2C2E',
+  },
+  buttonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+});
+
+// ─── Auth & Notification Lifecycle Watcher ────────────────────────────────────
+
 function AuthWatcher() {
   const router = useRouter();
   const segments = useSegments();
 
   useEffect(() => {
-    // Setup push notification listener for deep links
-    const cleanupNotifications = setupNotificationListeners(router);
+    let cleanupNotifications: (() => void) | undefined;
+    let authSub: { unsubscribe: () => void } | undefined;
 
-    // Sync token on mount if signed in & agreed
-    void syncPushToken();
+    try {
+      // Setup push notification listener for deep links
+      cleanupNotifications = setupNotificationListeners(router);
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      const rootSegment = segments[0];
+      // Sync token on mount if signed in & agreed
+      void syncPushToken().catch(() => {});
+    } catch (err) {
+      console.warn('[Startup] Push notification setup failed:', err);
+    }
 
-      if (event === 'SIGNED_OUT' || !session) {
-        if (rootSegment !== '(auth)' && rootSegment !== 'dev') {
-          router.replace('/(auth)/welcome');
-        }
-        return;
-      }
-
-      if (event === 'SIGNED_IN') {
-        void syncPushToken();
+    try {
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange(async (event, session) => {
         try {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('id, username')
-            .eq('id', session.user.id)
-            .single();
+          const rootSegment = segments[0];
 
-          if (!profile?.username) {
-            router.replace('/(auth)/setup');
-          } else if (rootSegment === '(auth)') {
-            router.replace('/(tabs)');
+          if (event === 'SIGNED_OUT' || !session) {
+            if (rootSegment !== '(auth)' && rootSegment !== 'dev') {
+              router.replace('/(auth)/welcome');
+            }
+            return;
           }
-        } catch {
-          router.replace('/(auth)/setup');
+
+          if (event === 'SIGNED_IN') {
+            void syncPushToken().catch(() => {});
+            try {
+              const { data: profile } = await supabase
+                .from('profiles')
+                .select('id, username')
+                .eq('id', session.user.id)
+                .single();
+
+              if (!profile?.username) {
+                router.replace('/(auth)/setup');
+              } else if (rootSegment === '(auth)') {
+                router.replace('/(tabs)');
+              }
+            } catch {
+              router.replace('/(auth)/setup');
+            }
+          }
+        } catch (authErr) {
+          console.warn('[Startup] Auth event handling error:', authErr);
         }
-      }
-    });
+      });
+      authSub = subscription;
+    } catch (err) {
+      console.warn('[Startup] Auth listener registration failed:', err);
+    }
 
     return () => {
-      cleanupNotifications();
-      subscription.unsubscribe();
+      cleanupNotifications?.();
+      authSub?.unsubscribe();
     };
   }, [segments, router]);
 
   return null;
 }
+
+// ─── Root Layout Component ───────────────────────────────────────────────────
 
 export default function RootLayout() {
   const isAndroid = Platform.OS === 'android';
@@ -101,45 +208,65 @@ export default function RootLayout() {
       : {},
   );
 
+  const [forceReady, setForceReady] = React.useState(!isAndroid);
+
+  // Initialize offline video cache safely on startup
   useEffect(() => {
+    void initVideoCache().catch((err) => {
+      console.warn('[RootLayout] Video cache init error:', err);
+    });
+  }, []);
+
+  // Guaranteed splash dismiss and fallback font activation
+  useEffect(() => {
+    const safetyTimer = setTimeout(() => {
+      setForceReady(true);
+      SplashScreen.hideAsync().catch(() => {});
+    }, 1500);
+
     if (!isAndroid || fontsLoaded || fontsError) {
-      SplashScreen.hideAsync();
+      setForceReady(true);
+      SplashScreen.hideAsync().catch(() => {});
     }
+
+    return () => clearTimeout(safetyTimer);
   }, [isAndroid, fontsLoaded, fontsError]);
 
-  if (isAndroid && !fontsLoaded && !fontsError) {
+  if (isAndroid && !fontsLoaded && !fontsError && !forceReady) {
     return null;
   }
 
   return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: Colors.black }}>
-      <SafeAreaProvider>
-        <QueryClientProvider client={queryClient}>
-          <BottomSheetModalProvider>
-            <StatusBar style="light" />
-            <OfflineBar />
-            <AuthWatcher />
-            <Stack
-              screenOptions={{
-                headerShown: false,
-                contentStyle: { backgroundColor: Colors.black },
-                animation: 'fade',
-              }}
-            >
-              <Stack.Screen name="index" options={{ headerShown: false }} />
-              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-              <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-              <Stack.Screen
-                name="dev/gallery"
-                options={{
+    <RootErrorBoundary>
+      <GestureHandlerRootView style={{ flex: 1, backgroundColor: Colors.black }}>
+        <SafeAreaProvider>
+          <QueryClientProvider client={queryClient}>
+            <BottomSheetModalProvider>
+              <StatusBar style="light" />
+              <OfflineBar />
+              <AuthWatcher />
+              <Stack
+                screenOptions={{
                   headerShown: false,
-                  animation: 'slide_from_right',
+                  contentStyle: { backgroundColor: Colors.black },
+                  animation: 'fade',
                 }}
-              />
-            </Stack>
-          </BottomSheetModalProvider>
-        </QueryClientProvider>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+              >
+                <Stack.Screen name="index" options={{ headerShown: false }} />
+                <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+                <Stack.Screen
+                  name="dev/gallery"
+                  options={{
+                    headerShown: false,
+                    animation: 'slide_from_right',
+                  }}
+                />
+              </Stack>
+            </BottomSheetModalProvider>
+          </QueryClientProvider>
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    </RootErrorBoundary>
   );
 }

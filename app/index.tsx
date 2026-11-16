@@ -12,6 +12,11 @@ export default function Index() {
   useEffect(() => {
     let active = true;
 
+    // Safety timeout: Guarantee transition out of blank screen within 1200ms
+    const safetyTimer = setTimeout(() => {
+      if (active) setTarget('welcome');
+    }, 1200);
+
     async function checkAuth() {
       try {
         const {
@@ -36,6 +41,8 @@ export default function Index() {
         }
       } catch {
         if (active) setTarget('welcome');
+      } finally {
+        clearTimeout(safetyTimer);
       }
     }
 
@@ -43,6 +50,7 @@ export default function Index() {
 
     return () => {
       active = false;
+      clearTimeout(safetyTimer);
     };
   }, []);
 
