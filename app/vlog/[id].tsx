@@ -476,6 +476,10 @@ export default function VlogScreen() {
   ]);
 
   // ─── Controls Visibility & Inactivity Timer ────────────────────────────────
+  // ─── HUD touch guard — prevents the tap-to-skip handler from firing when
+  //     any HUD button is pressed (Android touch bubbling workaround).
+  const lastHudTouchAtRef = useRef<number>(0);
+
   const controlsOpacity = useSharedValue(1);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -753,6 +757,8 @@ export default function VlogScreen() {
   }, [player, startControlsTimer]);
 
   const handleTap = useCallback((x: number) => {
+    // Swallow tap if a HUD button was pressed within the last 300 ms
+    if (Date.now() - lastHudTouchAtRef.current < 300) return;
     setShowReactionCapsule(false);
 
     if (x > (2 * SCREEN_WIDTH) / 3) {
@@ -1111,7 +1117,8 @@ export default function VlogScreen() {
           surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
           nativeControls={false}
         />
-        <ClipOverlayView overlays={!hasStitched ? activeOverlays : null} />
+        {/* Text sticker overlays — hidden once the end card is shown */}
+        {!isEnded && <ClipOverlayView overlays={!hasStitched ? activeOverlays : null} />}
       </View>
 
       {/* ─── BLACK END CARD ─────────────────────────────────────────────────── */}
@@ -1150,154 +1157,181 @@ export default function VlogScreen() {
           </View>
         </SafeAreaView>
       ) : (
-        /* ─── STORIES GESTURE OVERLAY ───────────────────────────────────────── */
-        <GestureDetector gesture={composedGestures}>
-          <SafeAreaView style={styles.overlayContainer}>
-            {/* Top Bar: Progress & Header Controls */}
-            <Animated.View style={[styles.topSection, animatedControlsStyle]}>
-              {/* Segmented Progress Bar */}
-              <SegmentedProgress
-                total={hasStitched && clipSegments.length > 0 ? clipSegments.length : clipList.length}
-                filled={currentClipIndex}
-                activeProgress={currentProgress}
-                style={styles.segmentedProgress}
-              />
+        /* ─── STORIES: gesture layer (background only) + HUD overlays ───── */
+        <>
+          {/* Background gesture capture — zIndex 1, behind HUD */}
+          <GestureDetector gesture={composedGestures}>
+            <View style={styles.gestureLayer} />
+          </GestureDetector>
 
-              {/* Header Info */}
-              <View style={styles.headerRow}>
-                <View style={styles.authorGroup}>
-                  <Avatar uri={authorAvatar ?? undefined} name={authorName} size={34} />
-                  <View style={styles.authorText}>
-                    <AppText variant="headline" style={styles.authorName}>
-                      {authorName}
-                    </AppText>
-                    <View style={styles.authorSubRow}>
-                      {filmedTimeText ? (
-                        <AppText variant="caption" color="secondary">
-                          {filmedTimeText}
-                        </AppText>
-                      ) : null}
-                      {activeClip?.source === 'gallery' ? (
-                        <AppText variant="caption" color="secondary" style={styles.galleryBadge}>
-                          {filmedTimeText ? ' · from gallery' : 'from gallery'}
-                        </AppText>
-                      ) : null}
-                    </View>
+          {/* Top HUD overlay — zIndex 10, pointer-events pass-through on the frame */}
+          <Animated.View
+            style={[styles.hudTop, animatedControlsStyle]}
+            pointerEvents="box-none"
+          >
+            {/* Segmented Progress Bar */}
+            <SegmentedProgress
+              total={hasStitched && clipSegments.length > 0 ? clipSegments.length : clipList.length}
+              filled={currentClipIndex}
+              activeProgress={currentProgress}
+              style={styles.segmentedProgress}
+            />
+
+            {/* Header Info */}
+            <View style={styles.headerRow}>
+              <View style={styles.authorGroup}>
+                <Avatar uri={authorAvatar ?? undefined} name={authorName} size={34} />
+                <View style={styles.authorText}>
+                  <AppText variant="headline" style={styles.authorName}>
+                    {authorName}
+                  </AppText>
+                  <View style={styles.authorSubRow}>
+                    {filmedTimeText ? (
+                      <AppText variant="caption" color="secondary">
+                        {filmedTimeText}
+                      </AppText>
+                    ) : null}
+                    {activeClip?.source === 'gallery' ? (
+                      <AppText variant="caption" color="secondary" style={styles.galleryBadge}>
+                        {filmedTimeText ? ' · from gallery' : 'from gallery'}
+                      </AppText>
+                    ) : null}
                   </View>
                 </View>
+              </View>
 
-                {/* Right Header: CC + "Seen by" + Share (for author) / "…" (for viewer) + Close */}
-                <View style={styles.headerRight}>
-                  <Pressable
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      setCcEnabled((prev) => !prev);
-                    }}
-                    accessibilityLabel="Toggle subtitles"
-                    accessibilityRole="button"
-                    accessibilityHint="Toggles subtitles on or off"
+              {/* Right Header: CC + "Seen by" + Share (for author) / "…" (for viewer) + Close */}
+              <View style={styles.headerRight}>
+                <Pressable
+                  onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setCcEnabled((prev) => !prev);
+                  }}
+                  accessibilityLabel="Toggle subtitles"
+                  accessibilityRole="button"
+                  accessibilityHint="Toggles subtitles on or off"
+                  style={[
+                    styles.ccBadge,
+                    ccEnabled && styles.ccBadgeActive,
+                  ]}
+                >
+                  <AppText
+                    variant="caption"
                     style={[
-                      styles.ccBadge,
-                      ccEnabled && styles.ccBadgeActive,
+                      styles.ccText,
+                      ccEnabled && styles.ccTextActive,
                     ]}
                   >
-                    <AppText
-                      variant="caption"
-                      style={[
-                        styles.ccText,
-                        ccEnabled && styles.ccTextActive,
-                      ]}
+                    CC
+                  </AppText>
+                </Pressable>
+
+                {isMe ? (
+                  <>
+                    <Pressable
+                      onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        viewersSheetRef.current?.present();
+                      }}
+                      style={styles.seenBadge}
                     >
-                      CC
-                    </AppText>
-                  </Pressable>
+                      <Feather name="eye" size={14} color={Colors.textSecondary} />
+                      <AppText variant="caption" color="secondary" style={styles.seenText}>
+                        {viewers.length}
+                      </AppText>
+                    </Pressable>
 
-                  {isMe ? (
-                    <>
-                      <Pressable
-                        onPress={() => {
-                          void Haptics.selectionAsync().catch(() => {});
-                          viewersSheetRef.current?.present();
-                        }}
-                        style={styles.seenBadge}
-                      >
-                        <Feather name="eye" size={14} color={Colors.textSecondary} />
-                        <AppText variant="caption" color="secondary" style={styles.seenText}>
-                          {viewers.length}
-                        </AppText>
-                      </Pressable>
-
-                      <IconButton onPress={handleShare}>
-                        <Feather name="share" size={18} color={Colors.textPrimary} />
-                      </IconButton>
-                    </>
-                  ) : (
-                    <IconButton onPress={handleOpenVlogModeration}>
-                      <Feather name="more-horizontal" size={20} color={Colors.textPrimary} />
+                    <IconButton
+                      onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                      onPress={handleShare}
+                    >
+                      <Feather name="share" size={18} color={Colors.textPrimary} />
                     </IconButton>
-                  )}
-
-                  <IconButton onPress={() => router.back()}>
-                    <AppText variant="headline" style={styles.closeIcon}>✕</AppText>
+                  </>
+                ) : (
+                  <IconButton
+                    onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                    onPress={handleOpenVlogModeration}
+                  >
+                    <Feather name="more-horizontal" size={20} color={Colors.textPrimary} />
                   </IconButton>
-                </View>
-              </View>
-            </Animated.View>
+                )}
 
-            {/* Lower Third: Synchronized Subtitles + Plain White Caption */}
-            <Animated.View style={[styles.captionSection, animatedControlsStyle]}>
-              {ccEnabled && activeSubtitleText ? (
-                <View style={styles.subtitlePill}>
-                  <AppText variant="subhead" style={styles.subtitleText}>
-                    {activeSubtitleText}
-                  </AppText>
-                </View>
-              ) : null}
-              {vlog.caption ? (
-                <AppText variant="body" style={styles.captionText}>
-                  {vlog.caption}
-                </AppText>
-              ) : null}
-            </Animated.View>
-
-            {/* Bottom Bar: Reply Input & Reactions */}
-            <Animated.View style={[styles.bottomSection, animatedControlsStyle]}>
-              {/* Frosted "Reply to {Name}" Field */}
-              <Pressable
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  commentsSheetRef.current?.present();
-                }}
-                style={styles.replyButton}
-              >
-                <BlurView intensity={70} tint="dark" style={styles.replyBlur}>
-                  <AppText variant="subhead" color="secondary">
-                    {`Reply to ${authorName}...`}
-                  </AppText>
-                </BlurView>
-              </Pressable>
-
-              {/* Reply with 5-sec front-camera video */}
-              <Pressable
-                onPress={() => openReplyCapture('video')}
-                accessibilityLabel="Reply with video"
-                style={styles.videoReplyButton}
-              >
-                <BlurView intensity={70} tint="dark" style={styles.videoReplyBlur}>
-                  <Feather name="video" size={18} color={Colors.textPrimary} />
-                </BlurView>
-              </Pressable>
-
-              {/* Heart Line Icon with Long-press Capsule */}
-              <View style={styles.reactionAnchor}>
-                <Pressable
-                  onPress={handleTapHeart}
-                  onLongPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    setShowReactionCapsule(true);
-                  }}
-                  style={styles.heartButton}
+                <IconButton
+                  onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                  onPress={() => router.back()}
                 >
+                  <AppText variant="headline" style={styles.closeIcon}>✕</AppText>
+                </IconButton>
+              </View>
+            </View>
+          </Animated.View>
+
+          {/* Caption / subtitle overlay — zIndex 10, pointer-events pass-through */}
+          <Animated.View
+            style={[styles.hudCaption, animatedControlsStyle]}
+            pointerEvents="box-none"
+          >
+            {ccEnabled && activeSubtitleText ? (
+              <View style={styles.subtitlePill}>
+                <AppText variant="subhead" style={styles.subtitleText}>
+                  {activeSubtitleText}
+                </AppText>
+              </View>
+            ) : null}
+            {vlog.caption ? (
+              <AppText variant="body" style={styles.captionText}>
+                {vlog.caption}
+              </AppText>
+            ) : null}
+          </Animated.View>
+
+          {/* Bottom HUD overlay — zIndex 10, pointer-events pass-through on the frame */}
+          <Animated.View
+            style={[styles.hudBottom, animatedControlsStyle]}
+            pointerEvents="box-none"
+          >
+            {/* Frosted "Reply to {Name}" Field */}
+            <Pressable
+              onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                commentsSheetRef.current?.present();
+              }}
+              style={styles.replyButton}
+            >
+              <BlurView intensity={70} tint="dark" style={styles.replyBlur}>
+                <AppText variant="subhead" color="secondary">
+                  {`Reply to ${authorName}...`}
+                </AppText>
+              </BlurView>
+            </Pressable>
+
+            {/* Reply with 5-sec front-camera video */}
+            <Pressable
+              onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+              onPress={() => openReplyCapture('video')}
+              accessibilityLabel="Reply with video"
+              style={styles.videoReplyButton}
+            >
+              <BlurView intensity={70} tint="dark" style={styles.videoReplyBlur}>
+                <Feather name="video" size={18} color={Colors.textPrimary} />
+              </BlurView>
+            </Pressable>
+
+            {/* Heart Line Icon with Long-press Capsule */}
+            <View style={styles.reactionAnchor}>
+              <Pressable
+                onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                onPress={handleTapHeart}
+                onLongPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setShowReactionCapsule(true);
+                }}
+                style={styles.heartButton}
+              >
                   <Animated.View style={animatedHeartStyle}>
                     <Feather
                       name="heart"
@@ -1354,9 +1388,8 @@ export default function VlogScreen() {
                 ) : null}
               </View>
             </Animated.View>
-          </SafeAreaView>
-        </GestureDetector>
-      )}
+          </>
+        )}
 
       {/* ─── COMMENTS BOTTOM SHEET ─────────────────────────────────────────── */}
       <Sheet ref={commentsSheetRef} snapPoints={['65%', '90%']}>
@@ -1636,6 +1669,41 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.m,
     paddingTop: Spacing.xs,
   },
+  // Gesture + HUD absolute layers
+  gestureLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 1,
+  },
+  hudTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    paddingHorizontal: Spacing.m,
+    paddingTop: Spacing.xs,
+  },
+  hudCaption: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 100,
+    zIndex: 10,
+    paddingHorizontal: Spacing.l,
+    paddingBottom: Spacing.m,
+  },
+  hudBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.l,
+    paddingBottom: Spacing.s,
+    gap: Spacing.m,
+  },
   segmentedProgress: {
     marginBottom: Spacing.s,
   },
@@ -1684,20 +1752,9 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     fontSize: 18,
   },
-  captionSection: {
-    paddingHorizontal: Spacing.l,
-    paddingBottom: Spacing.m,
-  },
   captionText: {
     color: Colors.textPrimary,
     lineHeight: 22,
-  },
-  bottomSection: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: Spacing.l,
-    paddingBottom: Spacing.s,
-    gap: Spacing.m,
   },
   replyButton: {
     flex: 1,

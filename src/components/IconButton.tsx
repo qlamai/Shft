@@ -20,6 +20,8 @@ export interface IconButtonProps {
   /** The icon element (thin line icon) */
   children: React.ReactNode;
   onPress: () => void;
+  /** Optional extra callback fired on pressIn (before onPress), e.g. to stamp a HUD-touch guard. */
+  onPressIn?: () => void;
   /** Set to true when rendered over video — adds a 36-pt circle of black at 35% opacity */
   onVideo?: boolean;
   disabled?: boolean;
@@ -32,6 +34,7 @@ export interface IconButtonProps {
 export function IconButton({
   children,
   onPress,
+  onPressIn: onPressInProp,
   onVideo = false,
   disabled = false,
   style,
@@ -49,10 +52,11 @@ export function IconButton({
 
   const handlePressIn = useCallback(() => {
     if (disabled) return;
+    onPressInProp?.();
     opacity.value = withTiming(0.6, { duration: Motion.fast });
     scale.value = withTiming(0.98, { duration: Motion.fast });
     void Haptics.selectionAsync().catch(() => {});
-  }, [disabled, opacity, scale]);
+  }, [disabled, onPressInProp, opacity, scale]);
 
   const handlePressOut = useCallback(() => {
     opacity.value = withTiming(1, { duration: Motion.fast });
