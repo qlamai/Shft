@@ -14,6 +14,7 @@ export default function Index() {
     let active = true;
 
     async function checkAuth() {
+      let currentSession: any = null;
       try {
         // Wait for Supabase to restore the persisted session from AsyncStorage
         const {
@@ -21,6 +22,7 @@ export default function Index() {
         } = await supabase.auth.getSession();
 
         if (!active) return;
+        currentSession = session;
 
         if (!session) {
           setTarget('welcome');
@@ -40,7 +42,7 @@ export default function Index() {
 
           if (error && error.code !== 'PGRST116') {
             // Transient or network error: session is valid, keep user in tabs
-            console.warn('[Index] Profile fetch warning, keeping session:', error.message);
+            console.warn('[Index] Profile fetch warning, keeping cached session:', error.message);
             setTarget('tabs');
             setIsAuthReady(true);
             return;
@@ -51,14 +53,21 @@ export default function Index() {
           } else {
             setTarget('tabs');
           }
-        } catch (err) {
+        } catch (profileErr) {
           // Offline / network failure with valid session — fallback directly to tabs
-          console.warn('[Index] Profile check error, fallback to tabs:', err);
+          console.warn('[Index] Profile check error, fallback to tabs:', profileErr);
           if (active) setTarget('tabs');
         }
       } catch (err) {
-        console.warn('[Index] checkAuth failed:', err);
-        if (active) setTarget('welcome');
+        console.warn('[Index] checkAuth transient error:', err);
+        // Do NOT redirect to welcome on transient error if session exists
+        if (active) {
+          if (!currentSession) {
+            setTarget('welcome');
+          } else {
+            setTarget('tabs');
+          }
+        }
       } finally {
         if (active) {
           setIsAuthReady(true);

@@ -110,7 +110,7 @@ export default function TabsLayout() {
         tabBarStyle: [
           styles.tabBar,
           {
-            height: 56 + insets.bottom,
+            height: 58 + insets.bottom,
             paddingBottom: Math.max(insets.bottom, 8),
           },
         ],

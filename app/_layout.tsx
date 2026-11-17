@@ -3,6 +3,7 @@ import React, { useEffect } from 'react';
 import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
 import { Stack, SplashScreen, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import * as Updates from 'expo-updates';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -226,6 +227,26 @@ export default function RootLayout() {
   );
 
   const [forceReady, setForceReady] = React.useState(!isAndroid);
+
+  // Auto-apply OTA updates on launch in production standalone builds
+  useEffect(() => {
+    if (__DEV__) return;
+
+    async function checkOtaUpdates() {
+      try {
+        const update = await Updates.checkForUpdateAsync();
+        if (update.isAvailable) {
+          await Updates.fetchUpdateAsync();
+          await Updates.reloadAsync();
+        }
+      } catch (err) {
+        // Non-critical: ignore offline or server connection failures
+        console.warn('[RootLayout] OTA update check failed:', err);
+      }
+    }
+
+    void checkOtaUpdates();
+  }, []);
 
   // Initialize offline video cache safely on startup
   useEffect(() => {

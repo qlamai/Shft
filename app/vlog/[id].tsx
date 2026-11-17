@@ -11,7 +11,7 @@ import {
   ScrollView,
   Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
@@ -93,6 +93,7 @@ const REACTION_ICONS = [
 
 export default function VlogScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
   const routeParamId = id ?? '';
 
@@ -307,7 +308,10 @@ export default function VlogScreen() {
   });
 
   // Pause player immediately on share and resume on close (if not on end card)
+  const isSharingRef = useRef(false);
+
   const handleShare = useCallback(async () => {
+    isSharingRef.current = true;
     try {
       player.pause();
     } catch {
@@ -316,6 +320,7 @@ export default function VlogScreen() {
     try {
       await performShare();
     } finally {
+      isSharingRef.current = false;
       if (!isEnded) {
         try {
           player.play();
@@ -327,6 +332,7 @@ export default function VlogScreen() {
   }, [player, performShare, isEnded]);
 
   const handleCancelShare = useCallback(() => {
+    isSharingRef.current = false;
     cancelShare();
     if (!isEnded) {
       try {
@@ -536,6 +542,8 @@ export default function VlogScreen() {
 
   // ─── Navigation Between Clips ──────────────────────────────────────────────
   const goToNextClip = useCallback(() => {
+    if (isSharingRef.current) return;
+
     if (hasStitched && clipSegments.length > 0) {
       if (currentClipIndex < clipSegments.length - 1) {
         const nextSeg = clipSegments[currentClipIndex + 1];
@@ -716,6 +724,8 @@ export default function VlogScreen() {
 
     const interval = setInterval(() => {
       try {
+        if (isSharingRef.current) return;
+
         // Buffering guard: do not advance timer or auto-advance until the video is actually ready or playing
         const isReadyOrPlaying =
           player.status === 'readyToPlay' || player.playing || player.currentTime > 0.05;
@@ -1156,6 +1166,7 @@ export default function VlogScreen() {
 
   const authorName = vlog.profiles?.name ?? 'Friend';
   const authorAvatar = vlog.profiles?.avatar_url;
+  const showEndCard = isEnded;
 
   return (
     <GestureHandlerRootView style={styles.root}>
@@ -1177,11 +1188,11 @@ export default function VlogScreen() {
           nativeControls={false}
         />
         {/* Text sticker overlays — hidden once the end card is shown */}
-        {!isEnded && <ClipOverlayView overlays={!hasStitched ? activeOverlays : null} />}
+        {!showEndCard && <ClipOverlayView overlays={!hasStitched ? activeOverlays : null} />}
       </View>
 
       {/* ─── BLACK END CARD ─────────────────────────────────────────────────── */}
-      {isEnded ? (
+      {showEndCard ? (
         <SafeAreaView style={styles.endCardContainer}>
           <View style={styles.endCardTop}>
             <IconButton onPress={() => router.back()}>
@@ -1216,11 +1227,19 @@ export default function VlogScreen() {
           </View>
         </SafeAreaView>
       ) : (
-        /* ─── STORIES: gesture layer (background only) + HUD overlays ───── */
+        /* ─── STORIES: middle video gesture layer + HUD overlays ───── */
         <>
-          {/* Background gesture capture — zIndex 1, behind HUD */}
+          {/* Middle video tap-to-skip touch layer — sits completely between top HUD and bottom HUD */}
           <GestureDetector gesture={composedGestures}>
-            <View style={styles.gestureLayer} />
+            <View
+              style={[
+                styles.gestureLayer,
+                {
+                  top: insets.top + 84,
+                  bottom: insets.bottom + 104,
+                },
+              ]}
+            />
           </GestureDetector>
 
           {/* Top HUD overlay — zIndex 10, pointer-events pass-through on the frame */}
@@ -1736,8 +1755,10 @@ const styles = StyleSheet.create({
   },
   // Gesture + HUD absolute layers
   gestureLayer: {
-    ...StyleSheet.absoluteFill as object,
-    zIndex: 1,
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    zIndex: 2,
   },
   hudTop: {
     position: 'absolute',
@@ -1868,6 +1889,7 @@ const styles = StyleSheet.create({
   // End Card
   endCardContainer: {
     flex: 1,
+    zIndex: 50,
     backgroundColor: Colors.black,
     justifyContent: 'space-between',
     paddingHorizontal: Spacing.xl,
