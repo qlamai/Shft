@@ -127,6 +127,7 @@ const errorBoundaryStyles = StyleSheet.create({
 function AuthWatcher() {
   const router = useRouter();
   const segments = useSegments();
+  const isAuthReadyRef = React.useRef(false);
 
   useEffect(() => {
     let cleanupNotifications: (() => void) | undefined;
@@ -149,14 +150,19 @@ function AuthWatcher() {
         try {
           const rootSegment = segments[0];
 
-          if (event === 'SIGNED_OUT' || !session) {
+          // Never redirect while cold-start auth resolution is still in progress
+          if (!isAuthReadyRef.current && event === 'INITIAL_SESSION') {
+            return;
+          }
+
+          if (event === 'SIGNED_OUT') {
             if (rootSegment !== '(auth)' && rootSegment !== 'dev') {
               router.replace('/(auth)/welcome');
             }
             return;
           }
 
-          if (event === 'SIGNED_IN') {
+          if (event === 'SIGNED_IN' && session) {
             void syncPushToken().catch(() => {});
             try {
               const { data: profile } = await supabase
@@ -182,6 +188,17 @@ function AuthWatcher() {
     } catch (err) {
       console.warn('[Startup] Auth listener registration failed:', err);
     }
+
+    // Mark auth as ready once initial getSession resolves
+    void (async () => {
+      try {
+        await supabase.auth.getSession();
+      } catch (err) {
+        console.warn('[Startup] getSession error in AuthWatcher:', err);
+      } finally {
+        isAuthReadyRef.current = true;
+      }
+    })();
 
     return () => {
       cleanupNotifications?.();

@@ -1,6 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
+import { AppState } from 'react-native';
 import type { Database } from '@/types/database';
 
 const rawUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
@@ -30,6 +31,16 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
     persistSession: true,
     detectSessionInUrl: false,
   },
+});
+
+// Tells Supabase Auth to continuously refresh the session token if the app is in the foreground.
+// When the app is in the background, stop refreshing to save battery and network.
+AppState.addEventListener('change', (state) => {
+  if (state === 'active') {
+    supabase.auth.startAutoRefresh();
+  } else {
+    supabase.auth.stopAutoRefresh();
+  }
 });
 
 /** Convenience: typed row types re-exported from the client */
