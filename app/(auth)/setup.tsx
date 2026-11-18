@@ -9,7 +9,8 @@ import {
   Pressable,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
@@ -17,8 +18,10 @@ import { Haptics } from '@/lib/haptics';
 
 import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
+import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
 import { uploadAvatar, upsertMyProfile, isUsernameAvailable } from '@/lib/api';
+import { useMyProfile, profileKeys } from '@/hooks/useProfile';
 import { track } from '@/lib/analytics';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -26,11 +29,32 @@ const USERNAME_REGEX = /^[a-z0-9_.]{3,20}$/;
 
 export default function SetupScreen() {
   const router = useRouter();
+  const { mode } = useLocalSearchParams<{ mode?: string }>();
+  const isEditMode = mode === 'edit';
+  const queryClient = useQueryClient();
+  const { data: myProfile } = useMyProfile();
 
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [isThirteen, setIsThirteen] = useState(false);
+
+  // Initialize existing profile in edit mode
+  const initializedRef = useRef(false);
+  useEffect(() => {
+    if (isEditMode && myProfile && !initializedRef.current) {
+      initializedRef.current = true;
+      if (myProfile.name) setName(myProfile.name);
+      if (myProfile.username) {
+        setUsername(myProfile.username);
+        setUsernameStatus('available');
+      }
+      if (myProfile.avatar_url) {
+        setAvatarUri(myProfile.avatar_url);
+      }
+      setIsThirteen(true);
+    }
+  }, [isEditMode, myProfile]);
 
   // Username validation & availability state
   const [usernameStatus, setUsernameStatus] = useState<
@@ -52,6 +76,13 @@ export default function SetupScreen() {
     const trimmed = username.trim().toLowerCase();
     if (!trimmed) {
       setUsernameStatus('idle');
+      setUsernameError(null);
+      return;
+    }
+
+    // In edit mode, if user keeps their existing username, it is immediately available
+    if (isEditMode && myProfile?.username && trimmed === myProfile.username.toLowerCase()) {
+      setUsernameStatus('available');
       setUsernameError(null);
       return;
     }
@@ -91,7 +122,7 @@ export default function SetupScreen() {
         clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [username]);
+  }, [username, isEditMode, myProfile?.username]);
 
   const handlePickAvatar = async () => {
     void Haptics.selectionAsync().catch(() => {});
@@ -122,32 +153,62 @@ export default function SetupScreen() {
     setIsThirteen((prev) => !prev);
   };
 
-  const isValid =
-    name.trim().length > 0 &&
-    usernameStatus === 'available' &&
-    isThirteen &&
-    !saving;
-
   const handleSave = async () => {
-    if (!isValid) return;
+    const trimmedName = name.trim();
+    const trimmedUsername = username.trim().toLowerCase();
+
+    // Explicit validation check with clear feedback
+    if (!trimmedName || !trimmedUsername) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setToastMessage('Please enter your name and username');
+      return;
+    }
+
+    if (usernameStatus === 'invalid' || usernameError) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setToastMessage(usernameError || 'Please choose a valid username');
+      return;
+    }
+
+    if (usernameStatus === 'taken') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setToastMessage('Username already taken.');
+      return;
+    }
+
+    if (!isEditMode && !isThirteen) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+      setToastMessage('Please confirm you are 13 or older');
+      return;
+    }
+
+    if (saving) return;
     setSaving(true);
 
     try {
-      let finalAvatarUrl: string | null = null;
-      if (avatarUri) {
+      let finalAvatarUrl: string | null = avatarUri;
+      if (avatarUri && (avatarUri.startsWith('file:') || avatarUri.startsWith('content:') || avatarUri.startsWith('ph:'))) {
         finalAvatarUrl = await uploadAvatar(avatarUri);
       }
 
       await upsertMyProfile({
-        name: name.trim(),
-        username: username.trim().toLowerCase(),
+        name: trimmedName,
+        username: trimmedUsername,
         avatar_url: finalAvatarUrl,
       });
 
-      void track('profile_completed', { hasAvatar: !!finalAvatarUrl });
-
+      void queryClient.invalidateQueries({ queryKey: profileKeys.me });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      router.replace('/(auth)/permissions');
+
+      if (isEditMode) {
+        setToastMessage('Profile saved');
+        setTimeout(() => {
+          router.back();
+        }, 300);
+      } else {
+        void track('profile_completed', { hasAvatar: !!finalAvatarUrl });
+        router.replace('/(auth)/permissions');
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Couldn’t save profile.';
       setToastMessage(msg);
@@ -167,12 +228,18 @@ export default function SetupScreen() {
           keyboardShouldPersistTaps="handled"
         >
           {/* Header */}
+          {isEditMode && (
+            <View style={styles.topBackRow}>
+              <TextButton label="‹ Cancel" onPress={() => router.back()} />
+            </View>
+          )}
+
           <View style={styles.header}>
             <AppText variant="largeTitle" style={styles.title}>
-              Profile
+              {isEditMode ? 'Edit profile' : 'Profile'}
             </AppText>
             <AppText variant="body" color="secondary" style={styles.subtitle}>
-              Your friend group will see this.
+              {isEditMode ? 'Update your name, username, or photo.' : 'Your friend group will see this.'}
             </AppText>
           </View>
 
@@ -256,39 +323,41 @@ export default function SetupScreen() {
             </AppText>
           )}
 
-          {/* Age Checkbox Row */}
-          <Pressable
-            onPress={handleToggleAge}
-            style={({ pressed }) => [
-              styles.ageRow,
-              pressed && { opacity: 0.7 },
-            ]}
-          >
-            <View
-              style={[
-                styles.checkbox,
-                isThirteen && styles.checkboxActive,
+          {/* Age Checkbox Row — hidden in edit mode */}
+          {!isEditMode && (
+            <Pressable
+              onPress={handleToggleAge}
+              style={({ pressed }) => [
+                styles.ageRow,
+                pressed && { opacity: 0.7 },
               ]}
             >
-              {isThirteen && (
-                <AppText variant="caption" style={styles.checkboxTick}>
-                  ✓
-                </AppText>
-              )}
-            </View>
-            <AppText variant="subhead" style={styles.ageLabel}>
-              I am 13 or older
-            </AppText>
-          </Pressable>
+              <View
+                style={[
+                  styles.checkbox,
+                  isThirteen && styles.checkboxActive,
+                ]}
+              >
+                {isThirteen && (
+                  <AppText variant="caption" style={styles.checkboxTick}>
+                    ✓
+                  </AppText>
+                )}
+              </View>
+              <AppText variant="subhead" style={styles.ageLabel}>
+                I am 13 or older
+              </AppText>
+            </Pressable>
+          )}
 
           <View style={{ flex: 1 }} />
 
           {/* Save Button */}
           <View style={styles.footer}>
             <PrimaryButton
-              label="Done"
+              label={isEditMode ? 'Save' : 'Done'}
               loading={saving}
-              disabled={!isValid}
+              disabled={saving}
               onPress={handleSave}
             />
           </View>
@@ -318,6 +387,10 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.xl,
     paddingBottom: Spacing.xl,
     gap: Spacing.xl,
+  },
+  topBackRow: {
+    marginBottom: -Spacing.m,
+    alignItems: 'flex-start',
   },
   header: {
     gap: Spacing.xs,

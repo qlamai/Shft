@@ -25,6 +25,7 @@ import { InviteSheet } from '@/components/InviteSheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
+import { ENABLE_PAYMENTS } from '@/config/features';
 
 import { useQuery } from '@tanstack/react-query';
 import { useMyProfile } from '@/hooks/useProfile';
@@ -437,7 +438,7 @@ export default function TodayScreen() {
 
   const handleOpenCreateSheet = () => {
     void Haptics.selectionAsync().catch(() => {});
-    if (groups && groups.length >= 3 && !isPlus) {
+    if (ENABLE_PAYMENTS && groups && groups.length >= 3 && !isPlus) {
       setToastMessage('Free accounts include up to 3 groups.');
       router.push('/plus' as never);
       return;
@@ -451,7 +452,7 @@ export default function TodayScreen() {
     const trimmed = newGroupName.trim();
     if (!trimmed) return;
 
-    if (groups && groups.length >= 3 && !isPlus) {
+    if (ENABLE_PAYMENTS && groups && groups.length >= 3 && !isPlus) {
       setToastMessage('Free accounts include up to 3 groups.');
       router.push('/plus' as never);
       return;

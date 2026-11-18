@@ -51,6 +51,7 @@ import { useMyProfile } from '@/hooks/useProfile';
 import { useGroup } from '@/hooks/useGroups';
 import { useGroupToday, useVlogClips } from '@/hooks/useVlogs';
 import { useHasPlusAccess } from '@/hooks/useSubscription';
+import { ENABLE_PAYMENTS } from '@/config/features';
 import { useUploadStore, QueuedClip } from '@/store/useUploadStore';
 import { useAppStore } from '@/store/useAppStore';
 import { useTranslation } from '@/lib/i18n';
@@ -1027,7 +1028,7 @@ export default function RecordScreen() {
                 <Pressable
                   onPress={() => {
                     void Haptics.selectionAsync().catch(() => {});
-                    if (!hasPlus) {
+                    if (ENABLE_PAYMENTS && !hasPlus) {
                       setToastMessage('AI auto-edit is a shft+ perk.');
                       router.push('/plus' as never);
                       return;

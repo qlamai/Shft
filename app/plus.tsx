@@ -2,14 +2,15 @@
 // Screen 10 — shft+ Paywall screen.
 // Steve Jobs standard: pure black canvas, calm typography, two plan cards, white primary button.
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   View,
   StyleSheet,
   ScrollView,
   Pressable,
+  Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -34,8 +35,17 @@ const BENEFITS = [
 
 export default function PlusPaywallScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  const { isPlus, refetch } = useSubscription();
+  const { isPlus, subscription, refetch } = useSubscription();
+
+  // Determine current active plan tier if on plus
+  const activePlanTier: 'monthly' | 'yearly' = useMemo(() => {
+    if (!subscription?.expiresAt) return 'monthly';
+    const diffDays =
+      (new Date(subscription.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+    return diffDays > 60 ? 'yearly' : 'monthly';
+  }, [subscription?.expiresAt]);
 
   const [selectedPlan, setSelectedPlan] = useState<'monthly' | 'yearly'>('yearly');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -46,8 +56,18 @@ export default function PlusPaywallScreen() {
     setSelectedPlan(plan);
   };
 
+  const isSwitchingPlan = isPlus && selectedPlan !== activePlanTier;
+  const isSamePlan = isPlus && selectedPlan === activePlanTier;
+
   const handleContinue = async () => {
     if (isProcessing) return;
+
+    if (isSamePlan) {
+      const storeName = Platform.OS === 'android' ? 'Google Play' : 'App Store';
+      setToastMessage(`Your active plan. Plan changes and cancellations are managed in ${storeName} Subscriptions.`);
+      return;
+    }
+
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
     setIsProcessing(true);
@@ -56,7 +76,7 @@ export default function PlusPaywallScreen() {
       if (result.success && result.isPlus) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         await refetch();
-        setToastMessage('Welcome to shft+');
+        setToastMessage(isSwitchingPlan ? 'Plan updated to shft+' : 'Welcome to shft+');
         setTimeout(() => {
           router.back();
         }, 800);
@@ -93,9 +113,17 @@ export default function PlusPaywallScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['left', 'right', 'bottom']}>
       {/* Top Bar with Close Button */}
-      <View style={styles.topBar}>
+      <View
+        style={[
+          styles.topBar,
+          {
+            paddingTop: insets.top + 12,
+            height: 44 + insets.top + 12,
+          },
+        ]}
+      >
         <TextButton
           label="✕"
           onPress={() => {
@@ -196,11 +224,25 @@ export default function PlusPaywallScreen() {
       {/* Footer Action & Disclosures */}
       <View style={styles.footer}>
         <PrimaryButton
-          label={isProcessing ? 'Processing…' : isPlus ? 'Current Plan' : t('plus_continue')}
+          label={
+            isProcessing
+              ? 'Processing…'
+              : isSwitchingPlan
+              ? 'Switch Plan'
+              : isPlus
+              ? 'Current Plan'
+              : t('plus_continue')
+          }
           accessibilityRole="button"
-          accessibilityLabel={isPlus ? 'Current Plan' : t('plus_continue')}
+          accessibilityLabel={
+            isSwitchingPlan
+              ? 'Switch Plan'
+              : isPlus
+              ? 'Current Plan'
+              : t('plus_continue')
+          }
           onPress={handleContinue}
-          disabled={isProcessing || isPlus}
+          disabled={isProcessing}
           loading={isProcessing}
         />
 
@@ -255,19 +297,20 @@ export default function PlusPaywallScreen() {
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: Colors.black,
+    backgroundColor: '#000000',
   },
   topBar: {
-    height: 44,
     paddingHorizontal: Spacing.xl,
     justifyContent: 'center',
     alignItems: 'flex-start',
+    backgroundColor: '#000000',
   },
   closeButton: {
     paddingVertical: Spacing.xs,
     paddingHorizontal: Spacing.s,
   },
   content: {
+    backgroundColor: '#000000',
     paddingHorizontal: Spacing.xl,
     paddingTop: Spacing.s,
     paddingBottom: Spacing.xxl,
@@ -346,6 +389,7 @@ const styles = StyleSheet.create({
     marginTop: Spacing.m,
   },
   footer: {
+    backgroundColor: '#000000',
     paddingHorizontal: Spacing.xl,
     paddingBottom: Spacing.m,
   },

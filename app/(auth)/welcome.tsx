@@ -78,7 +78,7 @@ export default function WelcomeScreen() {
             style={styles.joinButton}
           />
           <AppText variant="caption" color="secondary" style={styles.versionText}>
-            v1.0.0 (ota-2)
+            v1.0.0 (ota-3)
           </AppText>
         </View>
       </View>

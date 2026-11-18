@@ -35,6 +35,7 @@ import {
 } from '@/hooks/useGroups';
 import { useMyProfile } from '@/hooks/useProfile';
 import { useSubscription, useSetGroupBoost } from '@/hooks/useSubscription';
+import { ENABLE_PAYMENTS } from '@/config/features';
 import type { GroupSettings } from '@/lib/api';
 import { Colors, Spacing, Radii } from '@/theme';
 
@@ -510,9 +511,9 @@ export default function GroupSettingsScreen() {
                   }
                 : undefined
             }
-            showChevron={!isPlus}
+            showChevron={ENABLE_PAYMENTS && !isPlus}
             onPress={
-              !isPlus
+              ENABLE_PAYMENTS && !isPlus
                 ? () => {
                     void Haptics.selectionAsync().catch(() => {});
                     router.push('/plus' as never);

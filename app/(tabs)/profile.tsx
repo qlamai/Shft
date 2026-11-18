@@ -26,6 +26,7 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { useTranslation } from '@/lib/i18n';
 import { supabase, signOutUser } from '@/lib/supabase';
+import { ENABLE_PAYMENTS } from '@/config/features';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function ProfileScreen() {
@@ -134,7 +135,7 @@ export default function ProfileScreen() {
   };
 
   const handleEditProfile = () => {
-    router.push('/(auth)/setup');
+    router.push({ pathname: '/(auth)/setup', params: { mode: 'edit' } });
   };
 
   return (
@@ -176,16 +177,18 @@ export default function ProfileScreen() {
 
         {/* Options */}
         <GroupedList>
-          <ListRow
-            title="shft+"
-            subtitle={t('profile_plus_features_summary')}
-            value={isPlus ? t('profile_plus_active') : 'Free'}
-            showChevron
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => {});
-              router.push('/plus' as never);
-            }}
-          />
+          {ENABLE_PAYMENTS && (
+            <ListRow
+              title="shft+"
+              subtitle={t('profile_plus_features_summary')}
+              value={isPlus ? t('profile_plus_active') : 'Free'}
+              showChevron
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                router.push('/plus' as never);
+              }}
+            />
+          )}
           <ListRow
             title={t('profile_edit_profile')}
             showChevron
@@ -261,17 +264,19 @@ export default function ProfileScreen() {
           </GroupedList>
         )}
 
-        {/* Developer Group */}
-        <GroupedList header={t('profile_developer_header')}>
-          <ListRow
-            title={t('profile_design_gallery')}
-            subtitle={t('profile_design_gallery_sub')}
-            value="dev/gallery"
-            showChevron
-            onPress={() => router.push('/dev/gallery')}
-            isLast
-          />
-        </GroupedList>
+        {/* Developer Group — only visible in local development */}
+        {__DEV__ && (
+          <GroupedList header={t('profile_developer_header')}>
+            <ListRow
+              title={t('profile_design_gallery')}
+              subtitle={t('profile_design_gallery_sub')}
+              value="dev/gallery"
+              showChevron
+              onPress={() => router.push('/dev/gallery')}
+              isLast
+            />
+          </GroupedList>
+        )}
 
         {/* Log Out */}
         <GroupedList>
@@ -286,7 +291,7 @@ export default function ProfileScreen() {
         {/* OTA Version Badge */}
         <View style={styles.versionContainer}>
           <AppText variant="caption" color="secondary" style={styles.versionText}>
-            v1.0.0 (ota-2)
+            v1.0.0 (ota-3)
           </AppText>
         </View>
       </ScrollView>

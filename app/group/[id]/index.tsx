@@ -45,6 +45,7 @@ import { useGroupToday } from '@/hooks/useVlogs';
 import { useGetBlocked, useBlockUser } from '@/hooks/useSocial';
 import { useMyProfile } from '@/hooks/useProfile';
 import { useHasPlusAccess } from '@/hooks/useSubscription';
+import { ENABLE_PAYMENTS } from '@/config/features';
 import { Colors, Spacing, Radii } from '@/theme';
 
 type TabSelection = 'days' | 'people';
@@ -505,7 +506,7 @@ export default function GroupScreen() {
                     const isOlderThan90Days =
                       Date.now() - new Date(`${day.pickDate}T12:00:00Z`).getTime() >
                       90 * 24 * 60 * 60 * 1000;
-                    const isLockedArchive = isOlderThan90Days && !hasPlus;
+                    const isLockedArchive = ENABLE_PAYMENTS && isOlderThan90Days && !hasPlus;
 
                     if (isLockedArchive) {
                       return (

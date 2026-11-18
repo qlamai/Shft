@@ -9,7 +9,7 @@ import {
   TouchableWithoutFeedback,
   Keyboard,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
 import { AppText } from '@/components/AppText';
@@ -18,6 +18,7 @@ import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { ENABLE_PHONE_AUTH } from '@/config/features';
 import { Colors, Spacing } from '@/theme';
 
 type AuthMode = 'email' | 'phone';
@@ -40,7 +41,9 @@ function normalizeE164(raw: string, countryPrefix: string): string {
 
 export default function LoginScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [mode, setMode] = useState<AuthMode>('email');
+  const activeMode: AuthMode = ENABLE_PHONE_AUTH ? mode : 'email';
   const [email, setEmail] = useState('');
   const [countryPrefix, setCountryPrefix] = useState('+91');
   const [phone, setPhone] = useState('');
@@ -52,7 +55,7 @@ export default function LoginScreen() {
   };
 
   const handleModeChange = (nextMode: AuthMode) => {
-    if (nextMode === mode) return;
+    if (!ENABLE_PHONE_AUTH || nextMode === mode) return;
     void Haptics.selectionAsync().catch(() => { });
     setMode(nextMode);
   };
@@ -62,7 +65,7 @@ export default function LoginScreen() {
       showToast('Configuration missing: Set EXPO_PUBLIC_SUPABASE_URL and KEY.');
       return;
     }
-    if (mode === 'phone') {
+    if (activeMode === 'phone') {
       const e164 = normalizeE164(phone, countryPrefix);
       if (!/^\+[1-9]\d{7,14}$/.test(e164)) {
         showToast('Enter a valid phone number.');
@@ -139,7 +142,7 @@ export default function LoginScreen() {
     }
   };
 
-  const canSubmit = mode === 'email' ? !!email.trim() : !!phone.trim();
+  const canSubmit = activeMode === 'email' ? !!email.trim() : !!phone.trim();
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -168,56 +171,58 @@ export default function LoginScreen() {
                 </View>
               )}
 
-              {/* Calm Email / Phone Toggle */}
-              <View style={styles.segmentedControl}>
-                <Pressable
-                  onPress={() => handleModeChange('email')}
-                  style={[
-                    styles.segmentTab,
-                    mode === 'email' && styles.segmentTabActive,
-                  ]}
-                >
-                  <AppText
-                    variant="subhead"
+              {/* Calm Email / Phone Toggle — only shown when phone auth is enabled */}
+              {ENABLE_PHONE_AUTH && (
+                <View style={styles.segmentedControl}>
+                  <Pressable
+                    onPress={() => handleModeChange('email')}
                     style={[
-                      styles.segmentText,
-                      mode === 'email' && styles.segmentTextActive,
+                      styles.segmentTab,
+                      activeMode === 'email' && styles.segmentTabActive,
                     ]}
                   >
-                    Email
-                  </AppText>
-                </Pressable>
-                <Pressable
-                  onPress={() => handleModeChange('phone')}
-                  style={[
-                    styles.segmentTab,
-                    mode === 'phone' && styles.segmentTabActive,
-                  ]}
-                >
-                  <AppText
-                    variant="subhead"
+                    <AppText
+                      variant="subhead"
+                      style={[
+                        styles.segmentText,
+                        activeMode === 'email' && styles.segmentTextActive,
+                      ]}
+                    >
+                      Email
+                    </AppText>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => handleModeChange('phone')}
                     style={[
-                      styles.segmentText,
-                      mode === 'phone' && styles.segmentTextActive,
+                      styles.segmentTab,
+                      activeMode === 'phone' && styles.segmentTabActive,
                     ]}
                   >
-                    Phone
-                  </AppText>
-                </Pressable>
-              </View>
+                    <AppText
+                      variant="subhead"
+                      style={[
+                        styles.segmentText,
+                        activeMode === 'phone' && styles.segmentTextActive,
+                      ]}
+                    >
+                      Phone
+                    </AppText>
+                  </Pressable>
+                </View>
+              )}
 
               <View style={styles.header}>
                 <AppText variant="largeTitle" style={styles.title}>
-                  {mode === 'email' ? 'What’s your email?' : 'What’s your number?'}
+                  {activeMode === 'email' ? 'What’s your email?' : 'What’s your number?'}
                 </AppText>
                 <AppText variant="body" color="secondary" style={styles.subtitle}>
-                  {mode === 'email'
+                  {activeMode === 'email'
                     ? 'We’ll send a 6-digit confirmation code.'
                     : 'We’ll text you a 6-digit confirmation code.'}
                 </AppText>
               </View>
 
-              {mode === 'email' ? (
+              {activeMode === 'email' ? (
                 <View style={styles.inputContainer}>
                   <TextInput
                     style={styles.input}
@@ -263,8 +268,8 @@ export default function LoginScreen() {
               )}
             </View>
 
-            {/* Bottom button */}
-            <View style={styles.footer}>
+            {/* Bottom button with safe-area spacing */}
+            <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, Spacing.m) }]}>
               <PrimaryButton
                 label="Send code"
                 loading={loading}

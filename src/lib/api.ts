@@ -12,6 +12,7 @@ import type { ClipOverlays, MusicTrack } from '@/types/creative';
 import { DEFAULT_MUSIC_TRACKS } from '@/types/creative';
 import { getPersonalisedPrompt, getTodayPrompt } from '@/lib/prompts';
 import { useAppStore } from '@/store/useAppStore';
+import { ENABLE_PAYMENTS } from '@/config/features';
 
 // ─── Shared error helper ──────────────────────────────────────────────────────
 
@@ -2594,6 +2595,7 @@ export function hasPlusAccess(
   userPlan?: SubscriptionPlan,
   group?: Group | null,
 ): boolean {
+  if (!ENABLE_PAYMENTS) return true;
   if (userPlan === 'plus') return true;
   if (group?.boosted_by) return true;
   return false;
@@ -2603,6 +2605,7 @@ export function canCreateOrJoinGroup(
   userPlan?: SubscriptionPlan,
   currentGroupCount = 0,
 ): boolean {
+  if (!ENABLE_PAYMENTS) return true;
   if (userPlan === 'plus') return true;
   return currentGroupCount < 3;
 }

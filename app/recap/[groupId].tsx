@@ -21,6 +21,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { Haptics } from '@/lib/haptics';
 import { useHasPlusAccess } from '@/hooks/useSubscription';
+import { ENABLE_PAYMENTS } from '@/config/features';
 import {
   getGroupRecap,
   type GroupRecapSummary,
@@ -253,7 +254,7 @@ export default function GroupRecapScreen() {
             <Pressable
               onPress={() => {
                 void Haptics.selectionAsync().catch(() => {});
-                if (!hasPlus) {
+                if (ENABLE_PAYMENTS && !hasPlus) {
                   setToastMessage('Yearly Wrapped is a shft+ perk.');
                   router.push('/plus' as never);
                   return;

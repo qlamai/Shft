@@ -27,6 +27,7 @@ import { joinGroup } from '@/lib/api';
 import { groupKeys, useMyGroups } from '@/hooks/useGroups';
 import { useSubscription } from '@/hooks/useSubscription';
 import { track } from '@/lib/analytics';
+import { ENABLE_PAYMENTS } from '@/config/features';
 import { Colors, Spacing } from '@/theme';
 
 const CODE_LENGTH = 8;
@@ -73,7 +74,7 @@ export default function JoinGroupScreen() {
   const handleJoin = async (codeToJoin: string) => {
     if (loading) return;
 
-    if (groups && groups.length >= 3 && !isPlus) {
+    if (ENABLE_PAYMENTS && groups && groups.length >= 3 && !isPlus) {
       setToastMessage('Free accounts include up to 3 groups.');
       router.push('/plus' as never);
       return;

@@ -863,6 +863,15 @@ export default function VlogScreen() {
   const effectiveEmoji = optimisticReaction !== null ? optimisticReaction.emoji : myReaction?.emoji;
   const isHearted = effectiveEmoji === 'heart';
 
+  const heartCount = useMemo(() => {
+    const baseCount = reactions.filter((r) => r.emoji === 'heart').length;
+    if (optimisticReaction === null) return baseCount;
+    const wasHearted = myReaction?.emoji === 'heart';
+    if (optimisticReaction.emoji === 'heart' && !wasHearted) return baseCount + 1;
+    if (optimisticReaction.emoji !== 'heart' && wasHearted) return Math.max(0, baseCount - 1);
+    return baseCount;
+  }, [reactions, optimisticReaction, myReaction]);
+
   const triggerReactionAnimation = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     heartScale.value = withSequence(
@@ -1416,13 +1425,24 @@ export default function VlogScreen() {
                 <Animated.View style={animatedHeartStyle}>
                   <Feather
                     name="heart"
-                    size={26}
+                    size={heartCount > 0 ? 22 : 26}
                     color={
                       isHearted
                         ? '#FF3B30'
                         : Colors.textPrimary
                     }
                   />
+                  {heartCount > 0 && (
+                    <AppText
+                      variant="caption"
+                      style={[
+                        styles.heartCountText,
+                        { color: isHearted ? '#FF3B30' : Colors.textPrimary },
+                      ]}
+                    >
+                      {heartCount}
+                    </AppText>
+                  )}
                 </Animated.View>
               </Pressable>
 
@@ -1475,7 +1495,7 @@ export default function VlogScreen() {
       {/* ─── COMMENTS BOTTOM SHEET ─────────────────────────────────────────── */}
       <Sheet
         ref={commentsSheetRef}
-        snapPoints={['70%', '90%']}
+        snapPoints={['65%', '90%']}
         index={0}
         enablePanDownToClose={true}
       >
@@ -1867,6 +1887,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  heartCountText: {
+    fontSize: 10,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: 1,
+  },
   capsuleWrapper: {
     position: 'absolute',
     bottom: 50,
@@ -1892,7 +1918,7 @@ const styles = StyleSheet.create({
   endCardContainer: {
     flex: 1,
     zIndex: 50,
-    backgroundColor: Colors.black,
+    backgroundColor: '#000000',
     justifyContent: 'space-between',
     paddingHorizontal: Spacing.xl,
     paddingVertical: Spacing.l,

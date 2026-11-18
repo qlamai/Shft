@@ -8,7 +8,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as Contacts from 'expo-contacts';
+import * as Contacts from 'expo-contacts/legacy';
 
 import { AppText } from './AppText';
 import { Avatar } from './Avatar';
@@ -91,10 +91,9 @@ export function FindFriendsModal({ visible, onClose }: FindFriendsModalProps) {
       setMatches(found);
       setStep('results');
     } catch (err: unknown) {
+      console.warn('[FindFriendsModal] Contact scan error:', err);
       setStep('priming');
-      setToastMessage(
-        err instanceof Error ? err.message : 'Could not scan contacts.',
-      );
+      setToastMessage('Unable to read contacts right now');
     }
   };
 
