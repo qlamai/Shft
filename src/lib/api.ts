@@ -5,7 +5,7 @@
  */
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
-import { supabase } from '@/lib/supabase';
+import { supabase, signOutUser } from '@/lib/supabase';
 import type { Tables } from '@/lib/supabase';
 import type { Json } from '@/types/database';
 import type { ClipOverlays, MusicTrack } from '@/types/creative';
@@ -1372,8 +1372,8 @@ export async function deleteAccount(): Promise<void> {
     }
   }
 
-  // Sign out user
-  await supabase.auth.signOut();
+  // Sign out user cleanly and clear persisted session backup
+  await signOutUser();
 }
 
 // =========================================================

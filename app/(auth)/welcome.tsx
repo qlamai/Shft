@@ -77,6 +77,9 @@ export default function WelcomeScreen() {
             onPress={handleJoinWithCode}
             style={styles.joinButton}
           />
+          <AppText variant="caption" color="secondary" style={styles.versionText}>
+            v1.0.0 (ota-2)
+          </AppText>
         </View>
       </View>
     </SafeAreaView>
@@ -127,5 +130,9 @@ const styles = StyleSheet.create({
   },
   joinButton: {
     marginTop: Spacing.xs,
+  },
+  versionText: {
+    marginTop: Spacing.s,
+    opacity: 0.6,
   },
 });

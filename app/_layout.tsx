@@ -173,12 +173,17 @@ function AuthWatcher() {
                 .single();
 
               if (!profile?.username) {
-                router.replace('/(auth)/setup');
+                if (rootSegment === '(auth)') {
+                  router.replace('/(auth)/setup');
+                }
               } else if (rootSegment === '(auth)') {
                 router.replace('/(tabs)');
               }
             } catch {
-              router.replace('/(auth)/setup');
+              // On transient network or profile check failure, only route if user is still in the auth flow
+              if (rootSegment === '(auth)') {
+                router.replace('/(auth)/setup');
+              }
             }
           }
         } catch (authErr) {

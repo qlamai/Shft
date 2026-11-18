@@ -25,7 +25,7 @@ import {
 } from '@/lib/api';
 import { useAppStore } from '@/store/useAppStore';
 import { useTranslation } from '@/lib/i18n';
-import { supabase } from '@/lib/supabase';
+import { supabase, signOutUser } from '@/lib/supabase';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function ProfileScreen() {
@@ -129,7 +129,7 @@ export default function ProfileScreen() {
 
   const handleLogout = async () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    await supabase.auth.signOut();
+    await signOutUser();
     router.replace('/(auth)/welcome');
   };
 
@@ -282,6 +282,13 @@ export default function ProfileScreen() {
             isLast
           />
         </GroupedList>
+
+        {/* OTA Version Badge */}
+        <View style={styles.versionContainer}>
+          <AppText variant="caption" color="secondary" style={styles.versionText}>
+            v1.0.0 (ota-2)
+          </AppText>
+        </View>
       </ScrollView>
 
       {/* Phone Prompt Sheet for Contact Discovery */}
@@ -389,5 +396,13 @@ const styles = StyleSheet.create({
     gap: Spacing.s,
     alignItems: 'center',
     marginTop: Spacing.xs,
+  },
+  versionContainer: {
+    alignItems: 'center',
+    paddingVertical: Spacing.l,
+    marginTop: -Spacing.m,
+  },
+  versionText: {
+    opacity: 0.6,
   },
 });

@@ -798,11 +798,11 @@ export default function VlogScreen() {
   }, [player, startControlsTimer]);
 
   const handleTap = useCallback((x: number, y: number) => {
-    // HUD tap exclusion zone: ignore taps in top (< 120) or bottom (> SCREEN_HEIGHT - 130) bars
-    if (y < 120 || y > SCREEN_HEIGHT - 130) return;
+    // HUD tap exclusion zone: ignore taps in top (< insets.top + 90) or bottom (> SCREEN_HEIGHT - (insets.bottom + 110)) bars
+    if (y < insets.top + 90 || y > SCREEN_HEIGHT - (insets.bottom + 110)) return;
 
-    // Swallow tap if a HUD button was pressed within the last 300 ms
-    if (Date.now() - lastHudTouchAtRef.current < 300) return;
+    // Swallow tap if a HUD button was pressed within the last 400 ms
+    if (Date.now() - lastHudTouchAtRef.current < 400) return;
     setShowReactionCapsule(false);
 
     if (x > (2 * SCREEN_WIDTH) / 3) {
@@ -812,7 +812,7 @@ export default function VlogScreen() {
     } else {
       showControlsTemporarily();
     }
-  }, [goToNextClip, goToPrevClip, showControlsTemporarily]);
+  }, [insets.top, insets.bottom, goToNextClip, goToPrevClip, showControlsTemporarily]);
 
   const tapGesture = Gesture.Tap()
     .runOnJS(true)
@@ -872,6 +872,7 @@ export default function VlogScreen() {
   };
 
   const handleTapHeart = () => {
+    lastHudTouchAtRef.current = Date.now();
     triggerReactionAnimation();
     if (isHearted) {
       setOptimisticReaction({ emoji: null });
@@ -1235,8 +1236,8 @@ export default function VlogScreen() {
               style={[
                 styles.gestureLayer,
                 {
-                  top: insets.top + 84,
-                  bottom: insets.bottom + 104,
+                  top: insets.top + 90,
+                  bottom: insets.bottom + 110,
                 },
               ]}
             />
@@ -1402,10 +1403,11 @@ export default function VlogScreen() {
             {/* Heart Line Icon with Long-press Capsule */}
             <View style={styles.reactionAnchor}>
               <Pressable
-                hitSlop={12}
+                hitSlop={14}
                 onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
                 onPress={handleTapHeart}
                 onLongPress={() => {
+                  lastHudTouchAtRef.current = Date.now();
                   void Haptics.selectionAsync().catch(() => {});
                   setShowReactionCapsule(true);
                 }}
@@ -1473,7 +1475,7 @@ export default function VlogScreen() {
       {/* ─── COMMENTS BOTTOM SHEET ─────────────────────────────────────────── */}
       <Sheet
         ref={commentsSheetRef}
-        snapPoints={['65%', '90%']}
+        snapPoints={['70%', '90%']}
         index={0}
         enablePanDownToClose={true}
       >

@@ -21,7 +21,7 @@ export interface SheetProps {
 export const Sheet = forwardRef<BottomSheetModal, SheetProps>(
   (
     {
-      snapPoints = ['50%'],
+      snapPoints = ['70%', '90%'],
       children,
       style,
       onDismiss,

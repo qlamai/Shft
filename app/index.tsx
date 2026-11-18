@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { Redirect } from 'expo-router';
-import { supabase } from '@/lib/supabase';
+import { supabase, getPersistedSessionBackup } from '@/lib/supabase';
 import { Colors } from '@/theme';
 
 type RouteTarget = 'welcome' | 'setup' | 'tabs';
@@ -24,7 +24,22 @@ export default function Index() {
         if (!active) return;
         currentSession = session;
 
-        if (!session) {
+        // If getSession returned null (e.g. offline during token refresh), check persisted backup
+        if (!currentSession) {
+          const backup = await getPersistedSessionBackup();
+          if (backup && (backup.user || backup.refresh_token)) {
+            currentSession = backup;
+            // Attempt to restore/refresh into Supabase client in background
+            if (backup.refresh_token) {
+              void supabase.auth
+                .refreshSession({ refresh_token: backup.refresh_token })
+                .catch((e) => console.warn('[Index] Background session refresh notice:', e));
+            }
+          }
+        }
+
+        if (!currentSession) {
+          // Genuinely not signed in
           setTarget('welcome');
           setIsAuthReady(true);
           return;
@@ -32,18 +47,30 @@ export default function Index() {
 
         // Session exists — verify profile
         try {
+          const userId = currentSession.user?.id;
+          if (!userId) {
+            setTarget('tabs');
+            setIsAuthReady(true);
+            return;
+          }
+
           const { data: profile, error } = await supabase
             .from('profiles')
             .select('id, username')
-            .eq('id', session.user.id)
+            .eq('id', userId)
             .single();
 
           if (!active) return;
 
-          if (error && error.code !== 'PGRST116') {
-            // Transient or network error: session is valid, keep user in tabs
-            console.warn('[Index] Profile fetch warning, keeping cached session:', error.message);
-            setTarget('tabs');
+          if (error) {
+            if (error.code === 'PGRST116') {
+              // Profile row missing -> route to username setup
+              setTarget('setup');
+            } else {
+              // Transient or network error: session is valid, keep user in tabs
+              console.warn('[Index] Profile fetch warning, keeping cached session:', error.message);
+              setTarget('tabs');
+            }
             setIsAuthReady(true);
             return;
           }
@@ -60,12 +87,13 @@ export default function Index() {
         }
       } catch (err) {
         console.warn('[Index] checkAuth transient error:', err);
-        // Do NOT redirect to welcome on transient error if session exists
+        // Do NOT redirect to welcome on transient error if session exists or backup exists
         if (active) {
-          if (!currentSession) {
-            setTarget('welcome');
-          } else {
+          const backup = await getPersistedSessionBackup();
+          if (currentSession || backup) {
             setTarget('tabs');
+          } else {
+            setTarget('welcome');
           }
         }
       } finally {
