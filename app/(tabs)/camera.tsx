@@ -86,6 +86,7 @@ export default function CameraScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const sheetRef = useRef<BottomSheetModal>(null);
   const hasNavigatedRef = useRef(false);
+  const hasPromptedSheetRef = useRef(false);
 
   // Group IDs serialized for query key stability
   const groupIds = groups?.map((g) => g.id).join(',') ?? '';
@@ -127,6 +128,7 @@ export default function CameraScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     hasNavigatedRef.current = false;
+    hasPromptedSheetRef.current = false;
     try {
       await Promise.all([refetchGroups(), refetchPicks()]);
     } finally {
@@ -136,7 +138,7 @@ export default function CameraScreen() {
 
   // Focus effect:
   // 1) If exactly 1 group: jump straight to app/record/[groupId]
-  // 2) If multiple: open sheet
+  // 2) If multiple: open sheet (only once per visit so returning does not re-open sheet)
   useFocusEffect(
     useCallback(() => {
       if (!eligibleGroups) return;
@@ -147,7 +149,8 @@ export default function CameraScreen() {
           pathname: '/record/[groupId]',
           params: { groupId: eligibleGroups[0].id },
         });
-      } else if (eligibleGroups.length > 1) {
+      } else if (eligibleGroups.length > 1 && !hasPromptedSheetRef.current) {
+        hasPromptedSheetRef.current = true;
         sheetRef.current?.present();
       }
     }, [eligibleGroups, router])

@@ -12,7 +12,7 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import Animated, {
@@ -27,7 +27,7 @@ import {
   GestureDetector,
   GestureHandlerRootView,
 } from 'react-native-gesture-handler';
-import { BottomSheetModal, BottomSheetScrollView } from '@gorhom/bottom-sheet';
+import { BottomSheetModal, BottomSheetScrollView, BottomSheetTextInput } from '@gorhom/bottom-sheet';
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { Feather, Ionicons } from '@expo/vector-icons';
@@ -519,22 +519,54 @@ export default function VlogScreen() {
 
   const controlsOpacity = useSharedValue(1);
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTransitioningRef = useRef(false);
+
+  const pauseAllMedia = useCallback(() => {
+    try {
+      player.pause();
+    } catch {}
+    try {
+      voPlayer.pause();
+    } catch {}
+    try {
+      musicPlayer.pause();
+    } catch {}
+  }, [player, voPlayer, musicPlayer]);
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        pauseAllMedia();
+      };
+    }, [pauseAllMedia]),
+  );
 
   const startControlsTimer = useCallback(() => {
+    if (showReactionCapsule) return;
     if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
     controlsOpacity.value = withTiming(1, { duration: 200 });
 
     controlsTimerRef.current = setTimeout(() => {
-      controlsOpacity.value = withTiming(0, { duration: 400 });
+      if (!showReactionCapsule) {
+        controlsOpacity.value = withTiming(0, { duration: 400 });
+      }
     }, 2000);
-  }, [controlsOpacity]);
+  }, [controlsOpacity, showReactionCapsule]);
 
   useEffect(() => {
-    startControlsTimer();
+    if (showReactionCapsule) {
+      if (controlsTimerRef.current) {
+        clearTimeout(controlsTimerRef.current);
+        controlsTimerRef.current = null;
+      }
+      controlsOpacity.value = withTiming(1, { duration: 150 });
+    } else {
+      startControlsTimer();
+    }
     return () => {
       if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
     };
-  }, [startControlsTimer]);
+  }, [showReactionCapsule, startControlsTimer, controlsOpacity]);
 
   const showControlsTemporarily = useCallback(() => {
     startControlsTimer();
@@ -542,7 +574,11 @@ export default function VlogScreen() {
 
   // ─── Navigation Between Clips ──────────────────────────────────────────────
   const goToNextClip = useCallback(() => {
-    if (isSharingRef.current) return;
+    if (isSharingRef.current || isTransitioningRef.current) return;
+    isTransitioningRef.current = true;
+    setTimeout(() => {
+      isTransitioningRef.current = false;
+    }, 250);
 
     if (hasStitched && clipSegments.length > 0) {
       if (currentClipIndex < clipSegments.length - 1) {
@@ -553,7 +589,7 @@ export default function VlogScreen() {
         startControlsTimer();
       } else {
         setIsEnded(true);
-        player.pause();
+        pauseAllMedia();
         void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipSegments.length });
       }
       return;
@@ -565,12 +601,18 @@ export default function VlogScreen() {
       startControlsTimer();
     } else {
       setIsEnded(true);
-      player.pause();
+      pauseAllMedia();
       void track('vlog_completed', { vlogId: actualVlogId, totalClips: clipList.length });
     }
-  }, [hasStitched, clipSegments, currentClipIndex, clipList.length, player, startControlsTimer, actualVlogId]);
+  }, [hasStitched, clipSegments, currentClipIndex, clipList.length, player, startControlsTimer, actualVlogId, pauseAllMedia]);
 
   const goToPrevClip = useCallback(() => {
+    if (isSharingRef.current || isTransitioningRef.current) return;
+    isTransitioningRef.current = true;
+    setTimeout(() => {
+      isTransitioningRef.current = false;
+    }, 250);
+
     if (hasStitched && clipSegments.length > 0) {
       const curSeg = clipSegments[currentClipIndex];
       if (curSeg && (player.currentTime - curSeg.startTime) > 1.5) {
@@ -797,10 +839,7 @@ export default function VlogScreen() {
     startControlsTimer();
   }, [player, startControlsTimer]);
 
-  const handleTap = useCallback((x: number, y: number) => {
-    // HUD tap exclusion zone: ignore taps in top (< insets.top + 90) or bottom (> SCREEN_HEIGHT - (insets.bottom + 110)) bars
-    if (y < insets.top + 90 || y > SCREEN_HEIGHT - (insets.bottom + 110)) return;
-
+  const handleTap = useCallback((x: number) => {
     // Swallow tap if a HUD button was pressed within the last 400 ms
     if (Date.now() - lastHudTouchAtRef.current < 400) return;
     setShowReactionCapsule(false);
@@ -812,13 +851,13 @@ export default function VlogScreen() {
     } else {
       showControlsTemporarily();
     }
-  }, [insets.top, insets.bottom, goToNextClip, goToPrevClip, showControlsTemporarily]);
+  }, [goToNextClip, goToPrevClip, showControlsTemporarily]);
 
   const tapGesture = Gesture.Tap()
     .runOnJS(true)
     .maxDuration(250)
     .onEnd((e) => {
-      handleTap(e.x, e.y);
+      handleTap(e.x);
     });
 
   const longPressGesture = Gesture.LongPress()
@@ -982,11 +1021,7 @@ export default function VlogScreen() {
   const openReplyCapture = (mode: 'video' | 'selfie') => {
     void Haptics.selectionAsync().catch(() => {});
     setShowReactionCapsule(false);
-    try {
-      player.pause();
-    } catch {
-      // ignore
-    }
+    pauseAllMedia();
     setReplyCaptureMode(mode);
   };
 
@@ -1254,7 +1289,7 @@ export default function VlogScreen() {
 
           {/* Top HUD overlay — zIndex 10, pointer-events pass-through on the frame */}
           <Animated.View
-            style={[styles.hudTop, animatedControlsStyle]}
+            style={[styles.hudTop, { paddingTop: Math.max(insets.top, Spacing.xs) }, animatedControlsStyle]}
             pointerEvents="box-none"
           >
             {/* Segmented Progress Bar */}
@@ -1321,6 +1356,7 @@ export default function VlogScreen() {
                       onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
                       onPress={() => {
                         void Haptics.selectionAsync().catch(() => {});
+                        pauseAllMedia();
                         viewersSheetRef.current?.present();
                       }}
                       style={styles.seenBadge}
@@ -1359,7 +1395,7 @@ export default function VlogScreen() {
 
           {/* Caption / subtitle overlay — zIndex 10, pointer-events pass-through */}
           <Animated.View
-            style={[styles.hudCaption, animatedControlsStyle]}
+            style={[styles.hudCaption, { bottom: Math.max(insets.bottom + 64, 100) }, animatedControlsStyle]}
             pointerEvents="box-none"
           >
             {ccEnabled && activeSubtitleText ? (
@@ -1378,7 +1414,7 @@ export default function VlogScreen() {
 
           {/* Bottom HUD overlay — zIndex 10, pointer-events pass-through on the frame */}
           <Animated.View
-            style={[styles.hudBottom, animatedControlsStyle]}
+            style={[styles.hudBottom, { paddingBottom: Math.max(insets.bottom, Spacing.s) }, animatedControlsStyle]}
             pointerEvents="box-none"
           >
             {/* Frosted "Reply to {Name}" Field */}
@@ -1386,6 +1422,7 @@ export default function VlogScreen() {
               onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
               onPress={() => {
                 void Haptics.selectionAsync().catch(() => {});
+                pauseAllMedia();
                 commentsSheetRef.current?.present();
               }}
               style={styles.replyButton}
@@ -1498,6 +1535,9 @@ export default function VlogScreen() {
         snapPoints={['65%', '90%']}
         index={0}
         enablePanDownToClose={true}
+        onDismiss={() => {
+          if (!isEnded) player.play();
+        }}
       >
         <View style={styles.sheetHeader}>
           <AppText variant="title2">Comments</AppText>
@@ -1591,7 +1631,7 @@ export default function VlogScreen() {
 
         {/* Comment Input */}
         <View style={styles.commentInputRow}>
-          <TextInput
+          <BottomSheetTextInput
             style={styles.commentTextInput}
             placeholder="Add a comment..."
             placeholderTextColor={Colors.textSecondary}
@@ -1613,7 +1653,13 @@ export default function VlogScreen() {
       </Sheet>
 
       {/* ─── SEEN BY BOTTOM SHEET (Vlogger only) ───────────────────────────── */}
-      <Sheet ref={viewersSheetRef} snapPoints={['50%']}>
+      <Sheet
+        ref={viewersSheetRef}
+        snapPoints={['50%']}
+        onDismiss={() => {
+          if (!isEnded) player.play();
+        }}
+      >
         <View style={styles.sheetHeader}>
           <AppText variant="title2">Seen by</AppText>
           <AppText variant="footnote" color="secondary">

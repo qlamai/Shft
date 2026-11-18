@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   View,
   StyleSheet,
@@ -40,6 +40,7 @@ function RecapReelModal({
 }) {
   const [clipIdx, setClipIdx] = useState(0);
   const [clipProgress, setClipProgress] = useState(0);
+  const isTransitioningRef = useRef(false);
 
   const stitchedUrl = summary.recapVideoSignedUrl;
   const clips: RecapPlayableClip[] =
@@ -106,6 +107,11 @@ function RecapReelModal({
         setClipProgress(Math.min(1, Math.max(0, (cur - start) / span)));
 
         if (cur >= end - 0.12) {
+          if (isTransitioningRef.current) return;
+          isTransitioningRef.current = true;
+          setTimeout(() => {
+            isTransitioningRef.current = false;
+          }, 250);
           if (clipIdx + 1 < clips.length) {
             setClipIdx((i) => i + 1);
             setClipProgress(0);
@@ -171,12 +177,22 @@ function RecapReelModal({
               <Pressable
                 style={styles.reelTapHalf}
                 onPress={() => {
+                  if (isTransitioningRef.current) return;
+                  isTransitioningRef.current = true;
+                  setTimeout(() => {
+                    isTransitioningRef.current = false;
+                  }, 250);
                   if (clipIdx > 0) setClipIdx((i) => i - 1);
                 }}
               />
               <Pressable
                 style={styles.reelTapHalf}
                 onPress={() => {
+                  if (isTransitioningRef.current) return;
+                  isTransitioningRef.current = true;
+                  setTimeout(() => {
+                    isTransitioningRef.current = false;
+                  }, 250);
                   if (clipIdx + 1 < clips.length) setClipIdx((i) => i + 1);
                   else onClose();
                 }}

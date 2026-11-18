@@ -57,3 +57,18 @@ export async function getWidgetData(): Promise<WidgetTodayData | null> {
   }
   return null;
 }
+
+/**
+ * Clears widget payload from storage on logout.
+ */
+export async function clearWidgetData(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(WIDGET_STORAGE_KEY);
+    const fileInfo = await LegacyFileSystem.getInfoAsync(WIDGET_FILE_PATH);
+    if (fileInfo.exists) {
+      await LegacyFileSystem.deleteAsync(WIDGET_FILE_PATH, { idempotent: true });
+    }
+  } catch (err) {
+    console.warn('[WidgetBridge] clearWidgetData error:', err);
+  }
+}

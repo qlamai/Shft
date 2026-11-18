@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Network from 'expo-network';
@@ -15,43 +15,65 @@ import { Colors, Spacing } from '@/theme';
 export function OfflineBar() {
   const insets = useSafeAreaInsets();
   const [isOffline, setIsOffline] = useState(false);
+  const [isVisible, setIsVisible] = useState(false);
 
   const translateY = useSharedValue(-40);
   const opacity = useSharedValue(0);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let mounted = true;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-    // Check initial network state
-    void Network.getNetworkStateAsync().then((state) => {
-      if (mounted) {
-        const offline = state.isConnected === false || state.isInternetReachable === false;
-        setIsOffline(offline);
-      }
-    });
+    const handleNetworkChange = (state: Network.NetworkState) => {
+      if (!mounted) return;
+      const offline = state.isConnected === false || state.isInternetReachable === false;
+      if (debounceTimer) clearTimeout(debounceTimer);
 
-    // Listen for connection changes
-    const subscription = Network.addNetworkStateListener((state) => {
-      if (mounted) {
-        const offline = state.isConnected === false || state.isInternetReachable === false;
-        setIsOffline(offline);
+      if (offline) {
+        // Debounce offline banner appearance by 1000ms to avoid flashing during quick handovers
+        debounceTimer = setTimeout(() => {
+          if (mounted) setIsOffline(true);
+        }, 1000);
+      } else {
+        // Clear offline state immediately when back online
+        setIsOffline(false);
       }
-    });
+    };
+
+    void Network.getNetworkStateAsync().then(handleNetworkChange);
+    const subscription = Network.addNetworkStateListener(handleNetworkChange);
 
     return () => {
       mounted = false;
+      if (debounceTimer) clearTimeout(debounceTimer);
       subscription.remove();
     };
   }, []);
 
   useEffect(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+
     if (isOffline) {
+      setIsVisible(true);
       translateY.value = withTiming(0, { duration: 300 });
       opacity.value = withTiming(1, { duration: 300 });
     } else {
       translateY.value = withTiming(-40, { duration: 250 });
       opacity.value = withTiming(0, { duration: 250 });
+      hideTimerRef.current = setTimeout(() => {
+        setIsVisible(false);
+      }, 300);
     }
+
+    return () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+      }
+    };
   }, [isOffline, translateY, opacity]);
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -59,7 +81,7 @@ export function OfflineBar() {
     opacity: opacity.value,
   }));
 
-  if (!isOffline && opacity.value === 0) {
+  if (!isVisible) {
     return null;
   }
 
@@ -99,18 +121,15 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.hairline,
   },
   bar: {
+    height: 36,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: Spacing.xs,
     paddingHorizontal: Spacing.m,
     gap: Spacing.xs,
   },
   text: {
     color: Colors.textSecondary,
     fontSize: 12,
-    fontWeight: '500',
-    letterSpacing: 0.2,
   },
 });
-

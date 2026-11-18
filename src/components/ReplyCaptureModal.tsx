@@ -5,6 +5,7 @@ import {
   Modal,
   Pressable,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -43,6 +44,7 @@ export function ReplyCaptureModal({
   const cameraRef = useRef<CameraView>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startTimeRef = useRef<number>(0);
+  const isPressHeldRef = useRef(false);
 
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -55,6 +57,7 @@ export function ReplyCaptureModal({
       setIsRecording(false);
       setElapsedSec(0);
       setIsUploading(false);
+      isPressHeldRef.current = false;
       if (!camPerm?.granted) void requestCamPerm();
       if (mode === 'video' && !micPerm?.granted) void requestMicPerm();
     } else if (timerRef.current) {
@@ -71,6 +74,7 @@ export function ReplyCaptureModal({
   };
 
   const handleStopVideo = () => {
+    isPressHeldRef.current = false;
     if (!isRecording) return;
     clearTimer();
     setIsRecording(false);
@@ -78,6 +82,7 @@ export function ReplyCaptureModal({
   };
 
   const handleStartVideo = async () => {
+    isPressHeldRef.current = true;
     if (!cameraRef.current || isRecording || isUploading) return;
     setIsRecording(true);
     setElapsedSec(0);
@@ -91,6 +96,11 @@ export function ReplyCaptureModal({
         handleStopVideo();
       }
     }, 100);
+
+    if (!isPressHeldRef.current) {
+      handleStopVideo();
+      return;
+    }
 
     try {
       const result = await cameraRef.current.recordAsync({
@@ -226,6 +236,7 @@ export function ReplyCaptureModal({
               {mode === 'video' ? (
                 <Pressable
                   onPressIn={() => {
+                    isPressHeldRef.current = true;
                     void handleStartVideo();
                   }}
                   onPressOut={handleStopVideo}
@@ -267,6 +278,7 @@ function CapturedVideoPreview({ uri }: { uri: string }) {
       style={StyleSheet.absoluteFill}
       contentFit="cover"
       nativeControls={false}
+      surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
     />
   );
 }
@@ -282,11 +294,18 @@ export function ReplyViewerModal({
   isMine: boolean;
   onDelete: (reply: ReplyWithProfile) => void;
 }) {
-  const videoSource = reply && reply.kind === 'video' ? { uri: reply.signedUrl } : null;
+  const videoSource = reply && reply.kind === 'video' && reply.signedUrl ? { uri: reply.signedUrl } : null;
   const player = useVideoPlayer(videoSource, (p) => {
     p.loop = true;
     if (videoSource) p.play();
   });
+
+  useEffect(() => {
+    if (reply?.kind === 'video' && reply?.signedUrl) {
+      player.replace({ uri: reply.signedUrl });
+      player.play();
+    }
+  }, [reply?.id, reply?.signedUrl, reply?.kind, player]);
 
   if (!reply) return null;
 
@@ -322,6 +341,7 @@ export function ReplyViewerModal({
               style={styles.viewerContent}
               contentFit="cover"
               nativeControls={false}
+              surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
             />
           ) : (
             <Image

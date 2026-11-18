@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import {
   getMyGroups,
   getGroup,
@@ -34,6 +34,19 @@ export function useGroupDays(groupId: string, page = 0, pageSize = 30) {
     queryKey: groupKeys.days(groupId, page),
     queryFn: () => getGroupDays(groupId, page, pageSize),
     enabled: !!groupId,
+  });
+}
+
+export function useInfiniteGroupDays(groupId: string, pageSize = 20) {
+  return useInfiniteQuery({
+    queryKey: ['group-days-infinite', groupId],
+    queryFn: ({ pageParam = 0 }) => getGroupDays(groupId, pageParam as number, pageSize),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage || lastPage.length < pageSize) return undefined;
+      return allPages.length;
+    },
+    enabled: Boolean(groupId),
   });
 }
 

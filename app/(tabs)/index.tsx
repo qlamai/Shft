@@ -63,6 +63,7 @@ const MUTED_COLORS = [
 const GroupLiveHero = React.memo(function GroupLiveHero({
   group,
   currentUserId,
+  blockedUserIds,
   onPressFilm,
   onPressCard,
   onHostPicked,
@@ -70,6 +71,7 @@ const GroupLiveHero = React.memo(function GroupLiveHero({
 }: {
   group: Group;
   currentUserId: string;
+  blockedUserIds?: Set<string>;
   onPressFilm: () => void;
   onPressCard: () => void;
   onHostPicked: (memberName: string) => void;
@@ -149,6 +151,11 @@ const GroupLiveHero = React.memo(function GroupLiveHero({
 
   // Only render if a pick exists for today and it's waiting/filming
   if (!today || today.status === 'missed' || today.status === 'posted' || today.status === 'skipped') {
+    return null;
+  }
+
+  // Filter out if the filmmaker is blocked
+  if (blockedUserIds && blockedUserIds.has(today.picked_user)) {
     return null;
   }
 
@@ -269,10 +276,12 @@ const GroupRowItem = React.memo(function GroupRowItem({
 const GroupPostedHero = React.memo(function GroupPostedHero({
   group,
   currentUserId,
+  blockedUserIds,
   onPressVlog,
 }: {
   group: Group;
   currentUserId: string;
+  blockedUserIds?: Set<string>;
   onPressVlog: (vlogId: string) => void;
 }) {
   const { data: today } = useGroupToday(group.id);
@@ -288,6 +297,11 @@ const GroupPostedHero = React.memo(function GroupPostedHero({
 
   // Render when today's vlog is posted and not yet watched
   if (!today || today.status !== 'posted' || !status?.vlogId || status.hasWatched) {
+    return null;
+  }
+
+  // Filter out if the filmmaker is blocked
+  if (blockedUserIds && blockedUserIds.has(today.picked_user)) {
     return null;
   }
 
@@ -340,28 +354,94 @@ export default function TodayScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  // Sync today's widget data for native home/lock-screen extensions
+  const { data: blockedList } = useGetBlocked();
+  const blockedUserIds = useMemo(() => {
+    return new Set((blockedList ?? []).map((b) => b.blocked_id));
+  }, [blockedList]);
+
+  // Sync today's widget data with real pick status
   useEffect(() => {
-    if (!groups || groups.length === 0) {
-      void updateWidgetData({
-        groupId: '',
-        groupName: 'shft',
-        status: 'none',
-        statusText: t('today_no_groups'),
-        authorName: '',
-        updatedAt: new Date().toISOString(),
-      });
-      return;
+    let isMounted = true;
+    async function syncWidget() {
+      if (!groups || groups.length === 0) {
+        void updateWidgetData({
+          groupId: '',
+          groupName: 'shft',
+          status: 'none',
+          statusText: t('today_no_groups'),
+          authorName: '',
+          updatedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const primary = groups[0];
+      try {
+        const today = await getGroupToday(primary.id);
+        if (!isMounted) return;
+
+        if (!today) {
+          void updateWidgetData({
+            groupId: primary.id,
+            groupName: primary.name,
+            status: 'none',
+            statusText: `${primary.name}: No pick today`,
+            authorName: '',
+            updatedAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        const isMe = today.picked_user === myProfile?.id;
+        const authorName = isMe ? 'You' : (myProfile?.name ?? 'Member');
+        const clipsCount = today.clip_count ?? 0;
+
+        let status: 'filming' | 'filmed' | 'waiting' | 'missed' | 'none' = 'waiting';
+        let statusText = `${authorName}'s turn`;
+
+        if (today.status === 'posted' || today.status === 'filmed') {
+          status = 'filmed';
+          statusText = `${authorName} posted`;
+        } else if (today.status === 'waiting') {
+          if (clipsCount > 0) {
+            status = 'filming';
+            statusText = `${authorName} is filming (${clipsCount}/10)`;
+          } else {
+            status = 'waiting';
+            statusText = isMe ? "It's your turn today" : `Waiting for ${authorName}`;
+          }
+        } else if (today.status === 'missed') {
+          status = 'missed';
+          statusText = `${authorName} missed`;
+        }
+
+        void updateWidgetData({
+          groupId: primary.id,
+          groupName: primary.name,
+          status,
+          statusText,
+          authorName,
+          authorAvatarUrl: isMe ? myProfile?.avatar_url : null,
+          deadline: today.deadline,
+          updatedAt: new Date().toISOString(),
+        });
+      } catch {
+        if (!isMounted) return;
+        void updateWidgetData({
+          groupId: primary.id,
+          groupName: primary.name,
+          status: 'waiting',
+          statusText: `${primary.name}: ${t('today_title')}`,
+          authorName: myProfile?.name ?? 'Member',
+          updatedAt: new Date().toISOString(),
+        });
+      }
     }
-    const primary = groups[0];
-    void updateWidgetData({
-      groupId: primary.id,
-      groupName: primary.name,
-      status: 'filming',
-      statusText: `${primary.name}: ${t('today_title')}`,
-      authorName: myProfile?.name ?? 'Member',
-      updatedAt: new Date().toISOString(),
-    });
+
+    void syncWidget();
+    return () => {
+      isMounted = false;
+    };
   }, [groups, myProfile, t]);
 
   // Unseen reveal auto-open
@@ -380,7 +460,8 @@ export default function TodayScreen() {
             isMounted &&
             today?.pick_id &&
             today.status === 'waiting' &&
-            !isPickSeen(today.pick_id)
+            !isPickSeen(today.pick_id) &&
+            (!today.picked_user || !blockedUserIds.has(today.picked_user))
           ) {
             hasAutoOpenedRef.current = true;
             router.push({
@@ -400,7 +481,7 @@ export default function TodayScreen() {
     return () => {
       isMounted = false;
     };
-  }, [groups, isPickSeen, router]);
+  }, [groups, isPickSeen, blockedUserIds, router]);
 
   // Sheets
   const createSheetRef = useRef<BottomSheetModal>(null);
@@ -428,6 +509,12 @@ export default function TodayScreen() {
     queryFn: getOnThisDay,
     staleTime: 60 * 60 * 1000,
   });
+
+  const filteredOnThisDay = useMemo(() => {
+    return (onThisDayEntries ?? []).filter(
+      (entry) => !entry.posterUserId || !blockedUserIds.has(entry.posterUserId),
+    );
+  }, [onThisDayEntries, blockedUserIds]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -522,6 +609,7 @@ export default function TodayScreen() {
                 <GroupLiveHero
                   group={group}
                   currentUserId={myProfile.id}
+                  blockedUserIds={blockedUserIds}
                   onPressFilm={() => router.push({ pathname: '/record/[groupId]', params: { groupId: group.id } })}
                   onPressCard={() => router.push({ pathname: '/group/[id]', params: { id: group.id } })}
                   onHostPicked={(name) => setToastMessage(`${name} chosen for today.`)}
@@ -530,6 +618,7 @@ export default function TodayScreen() {
                 <GroupPostedHero
                   group={group}
                   currentUserId={myProfile.id}
+                  blockedUserIds={blockedUserIds}
                   onPressVlog={(vlogId) =>
                     router.push({
                       pathname: '/vlog/[id]',
@@ -642,9 +731,9 @@ export default function TodayScreen() {
           )}
 
         {/* On This Day */}
-        {onThisDayEntries && onThisDayEntries.length > 0 && (
+        {filteredOnThisDay && filteredOnThisDay.length > 0 && (
           <GroupedList header={t('today_on_this_day_header')}>
-            {onThisDayEntries.map((entry, idx) => {
+            {filteredOnThisDay.map((entry, idx) => {
               const labelPrefix =
                 entry.label === 'week'
                   ? t('today_one_week_ago')
@@ -664,7 +753,7 @@ export default function TodayScreen() {
                       params: { id: entry.vlogId },
                     });
                   }}
-                  isLast={idx === onThisDayEntries.length - 1}
+                  isLast={idx === filteredOnThisDay.length - 1}
                 />
               );
             })}

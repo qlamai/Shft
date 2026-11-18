@@ -37,6 +37,7 @@ import {
   useGroup,
   useGroupMembers,
   useGroupDays,
+  useInfiniteGroupDays,
   useGroupStreak,
   useYesterdayMissed,
   useHostPick,
@@ -58,9 +59,10 @@ const TILE_HEIGHT = Math.floor(TILE_WIDTH * 1.35);
 function formatTileDate(dateStr: string): string {
   try {
     const d = new Date(`${dateStr}T00:00:00`);
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const weekday = new Intl.DateTimeFormat('en-US', {
       weekday: 'short',
-      timeZone: 'Asia/Kolkata',
+      timeZone: tz,
     }).format(d);
     const dayNum = d.getDate();
     return `${weekday} ${dayNum}`;
@@ -176,8 +178,19 @@ export default function GroupScreen() {
   const { data: today } = useGroupToday(groupId);
   const hostPickMutation = useHostPick();
 
-  const [page, setPage] = useState(0);
-  const { data: rawDays, isLoading: daysLoading, isError: daysError, refetch: refetchDays } = useGroupDays(groupId, page);
+  const {
+    data: infiniteDaysData,
+    isLoading: daysLoading,
+    isError: daysError,
+    refetch: refetchDays,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteGroupDays(groupId, 30);
+
+  const rawDays = useMemo(() => {
+    return infiniteDaysData?.pages?.flatMap((page) => page) ?? [];
+  }, [infiniteDaysData]);
 
   const { data: blockedList } = useGetBlocked();
   const blockedIds = useMemo(() => (blockedList ?? []).map((b) => b.blocked_id), [blockedList]);
@@ -253,6 +266,14 @@ export default function GroupScreen() {
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+          const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - 300;
+          if (isCloseToBottom && hasNextPage && !isFetchingNextPage) {
+            void fetchNextPage();
+          }
+        }}
       >
         {/* Top Navigation Bar */}
         <View style={styles.topBar}>
@@ -598,6 +619,16 @@ export default function GroupScreen() {
                 })}
               </View>
             )}
+
+            {hasNextPage && (
+              <View style={styles.loadMoreRow}>
+                <TextButton
+                  label={isFetchingNextPage ? 'Loading...' : 'Load older days'}
+                  onPress={() => void fetchNextPage()}
+                  disabled={isFetchingNextPage}
+                />
+              </View>
+            )}
           </View>
         ) : (
           <View style={styles.tabContent}>
@@ -936,5 +967,10 @@ const styles = StyleSheet.create({
   },
   recapGroup: {
     marginHorizontal: 0,
+  },
+  loadMoreRow: {
+    paddingVertical: Spacing.l,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

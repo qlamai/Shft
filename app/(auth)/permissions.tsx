@@ -3,7 +3,9 @@ import { View, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Camera } from 'expo-camera';
+import * as Notifications from 'expo-notifications';
 import { Haptics } from '@/lib/haptics';
+import { syncPushToken } from '@/lib/notifications';
 
 import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -19,11 +21,17 @@ export default function PermissionsScreen() {
   const [requesting, setRequesting] = useState(false);
 
   const joinIntent = useAppStore((state) => state.joinIntent);
+  const pendingInviteCode = useAppStore((state) => state.pendingInviteCode);
+  const setPendingInviteCode = useAppStore((state) => state.setPendingInviteCode);
   const setCameraAgreed = useAppStore((state) => state.setCameraAgreed);
   const setNotificationsAgreed = useAppStore((state) => state.setNotificationsAgreed);
 
   const finishFlow = () => {
-    if (joinIntent) {
+    if (pendingInviteCode) {
+      const code = pendingInviteCode;
+      setPendingInviteCode(null);
+      router.replace(`/join/${code}` as never);
+    } else if (joinIntent) {
       router.replace('/join/CODE');
     } else {
       router.replace('/(tabs)');
@@ -51,10 +59,19 @@ export default function PermissionsScreen() {
     setStep('notifications');
   };
 
-  const handleNotificationsContinue = () => {
+  const handleNotificationsContinue = async () => {
+    setRequesting(true);
     void Haptics.selectionAsync().catch(() => {});
-    setNotificationsAgreed(true);
-    finishFlow();
+    try {
+      await Notifications.requestPermissionsAsync();
+      setNotificationsAgreed(true);
+      void syncPushToken().catch(() => {});
+    } catch {
+      // User dismissed or denied
+    } finally {
+      setRequesting(false);
+      finishFlow();
+    }
   };
 
   const handleNotificationsSkip = () => {

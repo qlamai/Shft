@@ -20,6 +20,13 @@ function raise(msg: string | null | undefined): never {
   throw new Error(msg ?? 'Something went wrong.');
 }
 
+export async function getSessionUser() {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  return session?.user ?? null;
+}
+
 // ─── Convenience row types ────────────────────────────────────────────────────
 
 export type Profile = Tables<'profiles'>;
@@ -55,7 +62,7 @@ export interface SignedClip {
 // =========================================================
 
 export async function getMyProfile(): Promise<Profile> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { data, error } = await supabase
@@ -71,12 +78,26 @@ export async function getMyProfile(): Promise<Profile> {
 export async function upsertMyProfile(
   updates: Partial<Omit<Profile, 'id' | 'created_at'>>,
 ): Promise<Profile> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
+
+  let fallbackName = '';
+  if (!updates.name) {
+    const { data: existing } = await supabase
+      .from('profiles')
+      .select('name')
+      .eq('id', user.id)
+      .maybeSingle();
+    fallbackName = existing?.name ?? '';
+  }
 
   const { data, error } = await supabase
     .from('profiles')
-    .upsert({ id: user.id, name: '', ...updates })
+    .upsert({
+      id: user.id,
+      name: updates.name ?? fallbackName,
+      ...updates,
+    })
     .select()
     .single();
 
@@ -93,11 +114,26 @@ export async function isUsernameAvailable(username: string): Promise<boolean> {
 }
 
 export async function uploadAvatar(uri: string): Promise<string> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
-  const response = await fetch(uri);
-  const arrayBuffer = await response.arrayBuffer();
+  let arrayBuffer: ArrayBuffer;
+  try {
+    const base64 = await LegacyFileSystem.readAsStringAsync(uri, {
+      encoding: LegacyFileSystem.EncodingType.Base64,
+    });
+    const binaryString = atob(base64);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    arrayBuffer = bytes.buffer;
+  } catch {
+    const response = await fetch(uri);
+    arrayBuffer = await response.arrayBuffer();
+  }
+
   const path = `${user.id}/avatar.jpg`;
 
   const { error: uploadError } = await supabase.storage
@@ -107,7 +143,7 @@ export async function uploadAvatar(uri: string): Promise<string> {
   if (uploadError) raise(uploadError.message);
 
   const { data } = supabase.storage.from('avatars').getPublicUrl(path);
-  return data.publicUrl;
+  return `${data.publicUrl}?v=${Date.now()}`;
 }
 
 // =========================================================
@@ -115,7 +151,7 @@ export async function uploadAvatar(uri: string): Promise<string> {
 // =========================================================
 
 export async function getMyGroups(): Promise<Group[]> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { data, error } = await supabase
@@ -188,7 +224,7 @@ export async function joinGroup(code: string): Promise<string> {
 }
 
 export async function leaveGroup(groupId: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -405,7 +441,7 @@ export interface GroupLatestVlogStatus {
 export async function getGroupLatestVlogStatus(
   groupId: string,
 ): Promise<GroupLatestVlogStatus | null> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return null;
 
   // 1. Fetch the latest vlog posted for this group
@@ -417,50 +453,7 @@ export async function getGroupLatestVlogStatus(
     .limit(1);
 
   if (vlogError || !vlogs || vlogs.length === 0) {
-    // Fallback: check if there is a daily_pick with status = 'posted'
-    const { data: postedPicks } = await supabase
-      .from('daily_picks')
-      .select('id, user_id, pick_date, deadline')
-      .eq('group_id', groupId)
-      .eq('status', 'posted')
-      .order('pick_date', { ascending: false })
-      .limit(1);
-
-    if (!postedPicks || postedPicks.length === 0) {
-      return null;
-    }
-
-    const pick = postedPicks[0];
-    let authorName = 'Friend';
-    if (pick.user_id) {
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('name')
-        .eq('id', pick.user_id)
-        .maybeSingle();
-      if (prof?.name) authorName = prof.name;
-    }
-
-    let totalDurationSec = 0;
-    const { data: clips } = await supabase
-      .from('clips')
-      .select('duration_sec')
-      .eq('pick_id', pick.id);
-    if (clips && clips.length > 0) {
-      totalDurationSec = Math.round(
-        clips.reduce((sum, c) => sum + (Number(c.duration_sec) || 0), 0),
-      );
-    }
-
-    return {
-      vlogId: pick.id,
-      pickId: pick.id,
-      authorName,
-      totalDurationSec,
-      hasWatched: false,
-      postedAt: pick.deadline,
-      coverSignedUrl: null,
-    };
+    return null;
   }
 
   const v = vlogs[0];
@@ -646,32 +639,7 @@ export async function getVlog(vlogId: string): Promise<VlogDetail> {
   }
 
   if (!vlogRow) {
-    // 3. Fallback: check if there's a daily_pick with this id
-    const { data: pick } = await supabase
-      .from('daily_picks')
-      .select('*')
-      .eq('id', vlogId)
-      .maybeSingle();
-
-    if (pick) {
-      vlogRow = {
-        id: pick.id,
-        pick_id: pick.id,
-        group_id: pick.group_id,
-        user_id: pick.user_id,
-        caption: null,
-        posted_at: pick.deadline || new Date().toISOString(),
-        cover_path: null,
-        duration_sec: null,
-        stitched_path: null,
-        magic_cut_path: null,
-        subtitles_path: null,
-        subtitles_vtt: null,
-        use_magic_cut: false,
-      };
-    } else {
-      raise('Vlog not found.');
-    }
+    raise('Vlog not found.');
   }
 
   // vlogRow is guaranteed non-null here
@@ -873,7 +841,7 @@ export async function addClipRow(params: {
   overlays?: ClipOverlays | null;
   musicTrackId?: string | null;
 }): Promise<Clip> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   // First try inserting with all Stage 2 creative columns
@@ -970,26 +938,9 @@ export async function getMusicTracks(): Promise<MusicTrack[]> {
 
     if (!error && data && data.length > 0) {
       tracks = data as MusicTrack[];
-    } else {
-      // Table empty -> attempt seeding
-      try {
-        await supabase.from('music_tracks').upsert(
-          DEFAULT_MUSIC_TRACKS.map((t) => ({
-            id: t.id,
-            title: t.title,
-            artist: t.artist,
-            license: t.license,
-            storage_path: t.storage_path,
-            duration_sec: t.duration_sec,
-            mood: t.mood,
-          })),
-        );
-      } catch {
-        // Ignore seeding error if RLS or offline
-      }
     }
   } catch {
-    // Fall back to default tracks
+    // Fall back to default tracks in memory
   }
 
   // Only sign remote music URLs for files that actually exist in storage;
@@ -1033,8 +984,8 @@ async function uploadObjectNative(
   const {
     data: { session },
   } = await supabase.auth.getSession();
-  const token =
-    session?.access_token || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+  const token = session?.access_token;
+  if (!token) raise('Not signed in or session expired.');
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
   const uploadUrl = `${supabaseUrl}/storage/v1/object/${bucket}/${storagePath}`;
 
@@ -1079,10 +1030,12 @@ export async function deleteClip(clipId: string): Promise<void> {
 export async function postVlog(params: {
   pickId: string;
   caption?: string | null;
+  useMagicCut?: boolean;
 }): Promise<string> {
   const { data, error } = await supabase.rpc('post_vlog', {
     p_pick_id: params.pickId,
     p_caption: params.caption ?? undefined,
+    p_use_magic_cut: params.useMagicCut ?? false,
   });
   if (error) raise(error.message);
   return data;
@@ -1100,7 +1053,7 @@ export async function notifyVlogPosted(vlogId: string): Promise<void> {
 // =========================================================
 
 export async function react(vlogId: string, emoji: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -1111,7 +1064,7 @@ export async function react(vlogId: string, emoji: string): Promise<void> {
 }
 
 export async function unreact(vlogId: string, emoji: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -1140,7 +1093,7 @@ export async function getReactions(vlogId: string): Promise<Reaction[]> {
 // =========================================================
 
 export async function addComment(vlogId: string, body: string): Promise<Comment> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { data, error } = await supabase
@@ -1201,7 +1154,7 @@ export async function getComments(vlogId: string): Promise<CommentWithProfile[]>
 // =========================================================
 
 export async function markViewed(vlogId: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -1246,7 +1199,7 @@ export async function getViewers(vlogId: string): Promise<ViewerWithProfile[]> {
 // =========================================================
 
 export async function savePushToken(token: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase.from('push_tokens').upsert({
@@ -1268,7 +1221,7 @@ export async function report(params: {
   commentId?: string;
   reason: string;
 }): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase.from('reports').insert({
@@ -1285,7 +1238,7 @@ export async function report(params: {
 export const createReport = report;
 
 export async function block(blockedId: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -1298,7 +1251,7 @@ export async function block(blockedId: string): Promise<void> {
 export const blockUser = block;
 
 export async function unblock(blockedId: string): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -1313,7 +1266,7 @@ export async function unblock(blockedId: string): Promise<void> {
 export const unblockUser = unblock;
 
 export async function getBlocked(): Promise<Block[]> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { data, error } = await supabase
@@ -1353,23 +1306,27 @@ export async function getBlockedUsers(): Promise<BlockedUserWithProfile[]> {
 }
 
 export async function deleteAccount(): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   let edgeError = false;
+  let edgeErrorMessage = '';
   try {
     const { error } = await supabase.functions.invoke('delete-account');
-    if (error) edgeError = true;
-  } catch {
+    if (error) {
+      edgeError = true;
+      edgeErrorMessage = error.message;
+    }
+  } catch (err: unknown) {
     edgeError = true;
+    edgeErrorMessage = err instanceof Error ? err.message : 'Delete account invocation error';
   }
 
   // Fallback client-side purge: profile deletion cascades all clips, vlogs, comments, reactions, memberships
   if (edgeError) {
-    try {
-      await supabase.from('profiles').delete().eq('id', user.id);
-    } catch (fallbackErr) {
-      console.warn('[deleteAccount] Fallback profile deletion error:', fallbackErr);
+    const { error: profileErr } = await supabase.from('profiles').delete().eq('id', user.id);
+    if (profileErr) {
+      raise(edgeErrorMessage || profileErr.message || 'Could not delete account.');
     }
   }
 
@@ -1409,7 +1366,7 @@ export async function updateMyGroupMembership(
   groupId: string,
   updates: { muted?: boolean; reminders?: boolean },
 ): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const { error } = await supabase
@@ -1462,7 +1419,7 @@ export async function getRemainingSkips(
   groupId: string,
   skipsPerWeek: number,
 ): Promise<number> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return skipsPerWeek;
 
   const sevenDaysAgo = new Date(
@@ -1560,7 +1517,7 @@ export interface UserBadgeWithDetails {
 }
 
 export async function getMyBadges(): Promise<UserBadgeWithDetails[]> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return [];
 
   const { data, error } = await supabase
@@ -1581,16 +1538,18 @@ export interface OnThisDayEntry {
   groupId: string;
   groupName: string;
   posterName: string;
+  posterUserId?: string;
 }
 
 export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return [];
 
+  const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
   const now = new Date();
   const formatLocal = (d: Date) =>
     new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
+      timeZone: deviceTz,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -1611,6 +1570,9 @@ export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
     { label: 'year', dateStr: formatLocal(oneYearAgo) },
   ];
 
+  const blocks = await getBlocked().catch(() => []);
+  const blockedIds = new Set(blocks.map((b) => b.blocked_id));
+
   const results: OnThisDayEntry[] = [];
 
   for (const target of targets) {
@@ -1621,6 +1583,10 @@ export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
       .eq('status', 'posted');
 
     for (const pick of picks ?? []) {
+      if (pick.user_id && blockedIds.has(pick.user_id)) {
+        continue;
+      }
+
       const { data: vlog } = await supabase
         .from('vlogs')
         .select('id')
@@ -1638,6 +1604,7 @@ export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
         groupId: pick.group_id,
         groupName: groupData?.name ?? 'Group',
         posterName: posterData?.name ?? 'Someone',
+        posterUserId: pick.user_id,
       });
       break;
     }
@@ -1693,7 +1660,7 @@ export async function getMyContactDiscoverability(): Promise<{
   discoverable: boolean;
   hasHash: boolean;
 }> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return { discoverable: false, hasHash: false };
 
   const { data } = await supabase
@@ -1712,7 +1679,7 @@ export async function setMyContactDiscoverability(
   discoverable: boolean,
   rawPhone?: string,
 ): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   if (discoverable) {
@@ -1765,7 +1732,7 @@ export async function findFriendsByHashes(
 }
 
 export async function updateMyQuietHours(enabled: boolean): Promise<void> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return;
 
   let localTz = 'Asia/Kolkata';
@@ -1834,7 +1801,7 @@ export async function uploadReply(
   kind: 'video' | 'selfie',
   localUri: string,
 ): Promise<ReplyWithProfile> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) raise('Not signed in.');
 
   const replyId = Crypto.randomUUID();
@@ -2235,14 +2202,9 @@ export async function getGroupRecap(
 
   let periodPostedPicks = allPostedPicks.filter((p) => p.pick_date >= sinceDateStr);
 
-  // If strict date filter found no picks or fewer than recent available picks,
-  // fallback to the most recent posted picks up to totalDays so recap ALWAYS has content
+  // If strict date filter found no picks, fallback to the most recent posted picks
+  // up to totalDays so an empty recap has content. Keep a valid partial week intact.
   if (periodPostedPicks.length === 0 && allPostedPicks.length > 0) {
-    periodPostedPicks = allPostedPicks.slice(0, totalDays);
-  } else if (
-    allPostedPicks.length > 0 &&
-    periodPostedPicks.length < Math.min(totalDays, allPostedPicks.length)
-  ) {
     periodPostedPicks = allPostedPicks.slice(0, totalDays);
   }
 
@@ -2475,7 +2437,7 @@ export interface UserSubscription {
 }
 
 export async function getMySubscription(): Promise<UserSubscription> {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   let devOverride: 'free' | 'plus' | null = null;
   try {
     devOverride = useAppStore.getState().devPlanOverride;
@@ -2542,7 +2504,7 @@ export async function setDevSubscription(
     useAppStore.getState().setDevPlanOverride(plan);
   } catch {}
 
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
 
   // 2. Try RPC first
   let rpcSucceeded = false;
@@ -2593,11 +2555,11 @@ export async function isGroupPlus(groupId: string): Promise<boolean> {
 
 export function hasPlusAccess(
   userPlan?: SubscriptionPlan,
-  group?: Group | null,
+  group?: (Group & { is_plus?: boolean }) | null,
 ): boolean {
   if (!ENABLE_PAYMENTS) return true;
   if (userPlan === 'plus') return true;
-  if (group?.boosted_by) return true;
+  if (group?.boosted_by || (group as any)?.is_plus) return true;
   return false;
 }
 

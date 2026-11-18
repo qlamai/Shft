@@ -29,8 +29,17 @@ export default function Index() {
           const backup = await getPersistedSessionBackup();
           if (backup && (backup.user || backup.refresh_token)) {
             currentSession = backup;
-            // Attempt to restore/refresh into Supabase client in background
-            if (backup.refresh_token) {
+            // Safely hydrate into Supabase in-memory client
+            if (backup.access_token && backup.refresh_token) {
+              try {
+                await supabase.auth.setSession({
+                  access_token: backup.access_token,
+                  refresh_token: backup.refresh_token,
+                });
+              } catch (setErr) {
+                console.warn('[Index] setSession fallback notice:', setErr);
+              }
+            } else if (backup.refresh_token) {
               void supabase.auth
                 .refreshSession({ refresh_token: backup.refresh_token })
                 .catch((e) => console.warn('[Index] Background session refresh notice:', e));

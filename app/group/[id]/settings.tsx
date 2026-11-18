@@ -244,12 +244,23 @@ export default function GroupSettingsScreen() {
     }
   };
 
+  const [localBoostState, setLocalBoostState] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setLocalBoostState(null);
+  }, [group?.boosted_by]);
+
   const handleToggleBoost = async (val: boolean) => {
+    if (!ENABLE_PAYMENTS) return;
     void Haptics.selectionAsync().catch(() => {});
+    const previous = localBoostState !== null ? localBoostState : isMyBoost;
+    setLocalBoostState(val);
     try {
       await setGroupBoostMutation.mutateAsync({ groupId, boost: val });
       setToastMessage(val ? 'Group boosted for all members' : 'Group boost removed');
     } catch (err: unknown) {
+      // Rollback optimistic update on error
+      setLocalBoostState(previous);
       const msg = err instanceof Error ? err.message : 'Could not update group boost.';
       setToastMessage(msg);
     }
@@ -492,37 +503,39 @@ export default function GroupSettingsScreen() {
         </GroupedList>
 
         {/* Group Boost */}
-        <GroupedList header="GROUP BOOST">
-          <ListRow
-            title="Group Boost"
-            subtitle={
-              isGroupBoosted
-                ? isMyBoost
-                  ? 'Boosted by you · all members have shft+'
-                  : `Boosted by ${boosterName} · all members have shft+`
-                : 'shft+ members can boost one group for all members'
-            }
-            value={isGroupBoosted ? 'Active' : ''}
-            switchValue={isPlus ? isMyBoost : undefined}
-            onSwitchChange={
-              isPlus
-                ? (val) => {
-                    void handleToggleBoost(val);
-                  }
-                : undefined
-            }
-            showChevron={ENABLE_PAYMENTS && !isPlus}
-            onPress={
-              ENABLE_PAYMENTS && !isPlus
-                ? () => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    router.push('/plus' as never);
-                  }
-                : undefined
-            }
-            isLast
-          />
-        </GroupedList>
+        {ENABLE_PAYMENTS && (
+          <GroupedList header="GROUP BOOST">
+            <ListRow
+              title="Group Boost"
+              subtitle={
+                isGroupBoosted
+                  ? isMyBoost
+                    ? 'Boosted by you · all members have shft+'
+                    : `Boosted by ${boosterName} · all members have shft+`
+                  : 'shft+ members can boost one group for all members'
+              }
+              value={isGroupBoosted ? 'Active' : ''}
+              switchValue={isPlus ? (localBoostState !== null ? localBoostState : isMyBoost) : undefined}
+              onSwitchChange={
+                isPlus
+                  ? (val) => {
+                      void handleToggleBoost(val);
+                    }
+                  : undefined
+              }
+              showChevron={ENABLE_PAYMENTS && !isPlus}
+              onPress={
+                ENABLE_PAYMENTS && !isPlus
+                  ? () => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      router.push('/plus' as never);
+                    }
+                  : undefined
+              }
+              isLast
+            />
+          </GroupedList>
+        )}
 
         {/* Leave Group */}
         <GroupedList>

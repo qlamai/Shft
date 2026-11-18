@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
+import * as Network from 'expo-network';
 import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { supabase } from '@/lib/supabase';
 import { addClipRow, updateClipEdits as apiUpdateClipEdits, uploadVoiceoverAudio } from '@/lib/api';
@@ -21,6 +23,7 @@ export interface QueuedClip {
   status: 'queued' | 'uploading' | 'synced' | 'failed';
   progress: number; // 0 to 1
   retryCount: number;
+  nextRetryAt?: number;
   dbClipId?: string; // id returned by Postgres once inserted
   source?: 'camera' | 'gallery';
   overlays?: ClipOverlays | null;
@@ -43,7 +46,32 @@ interface UploadStoreState {
   ) => Promise<void>;
 }
 
-const BACKOFF_DELAYS_MS = [2000, 5000, 15000, 60000];
+const PENDING_DIR = `${LegacyFileSystem.documentDirectory}pending_clips/`;
+
+async function ensurePendingDir(): Promise<void> {
+  try {
+    const dirInfo = await LegacyFileSystem.getInfoAsync(PENDING_DIR);
+    if (!dirInfo.exists) {
+      await LegacyFileSystem.makeDirectoryAsync(PENDING_DIR, { intermediates: true });
+    }
+  } catch (err) {
+    console.warn('[UploadStore] ensurePendingDir error:', err);
+  }
+}
+
+async function persistToPendingDir(uri: string, filename: string): Promise<string> {
+  if (!uri) return uri;
+  try {
+    await ensurePendingDir();
+    const dest = `${PENDING_DIR}${filename}`;
+    if (uri === dest) return dest;
+    await LegacyFileSystem.copyAsync({ from: uri, to: dest });
+    return dest;
+  } catch (err) {
+    console.warn('[UploadStore] Failed to copy to pending directory, falling back to original:', err);
+    return uri;
+  }
+}
 
 /**
  * Synchronous module-level lock preventing duplicate parallel loops
@@ -173,6 +201,54 @@ async function uploadThumbnailSafe(
   }
 }
 
+let listenersRegistered = false;
+function registerRetryListeners() {
+  if (listenersRegistered) return;
+  listenersRegistered = true;
+
+  try {
+    Network.addNetworkStateListener((state) => {
+      if (state.isConnected && state.isInternetReachable !== false) {
+        const store = useUploadStore.getState();
+        const hasPending = store.queue.some(
+          (c) => c.status !== 'synced' || (c.overlays?.voiceoverUri && !c.overlays?.voiceoverPath),
+        );
+        if (hasPending) {
+          useUploadStore.setState((s) => ({
+            queue: s.queue.map((c) =>
+              c.status === 'failed' ? { ...c, status: 'queued', nextRetryAt: undefined } : c,
+            ),
+          }));
+          void store.processQueue();
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('[UploadStore] Failed to register network listener:', err);
+  }
+
+  try {
+    AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const store = useUploadStore.getState();
+        const hasPending = store.queue.some(
+          (c) => c.status !== 'synced' || (c.overlays?.voiceoverUri && !c.overlays?.voiceoverPath),
+        );
+        if (hasPending) {
+          useUploadStore.setState((s) => ({
+            queue: s.queue.map((c) =>
+              c.status === 'failed' ? { ...c, status: 'queued', nextRetryAt: undefined } : c,
+            ),
+          }));
+          void store.processQueue();
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('[UploadStore] Failed to register app state listener:', err);
+  }
+}
+
 export const useUploadStore = create<UploadStoreState>()(
   persist(
     (set, get) => ({
@@ -187,24 +263,45 @@ export const useUploadStore = create<UploadStoreState>()(
           retryCount: 0,
         };
 
-        const activePickId = clipData.pickId;
-
         set((state) => ({
-          // Auto-purge stale non-synced clips from previous pickIds
-          queue: [
-            ...state.queue.filter(
-              (c) => c.status === 'synced' || c.pickId === activePickId,
-            ),
-            newClip,
-          ],
+          // Preserve multi-group picks! Keep all existing clips from all groups and picks
+          queue: [...state.queue, newClip],
           // Reset isProcessing if no upload loop is currently active
           isProcessing: activeUploadLoop ? state.isProcessing : false,
         }));
 
+        // Persist video and thumb into pending_clips/ so OS temporary directory cleaners do not purge them
+        void (async () => {
+          try {
+            const ext = clipData.localVideoUri.endsWith('.mov') ? '.mov' : '.mp4';
+            const persistedVideo = await persistToPendingDir(
+              clipData.localVideoUri,
+              `${clipData.id}${ext}`,
+            );
+            let persistedThumb = clipData.localThumbUri;
+            if (clipData.localThumbUri) {
+              persistedThumb = await persistToPendingDir(
+                clipData.localThumbUri,
+                `${clipData.id}_thumb.jpg`,
+              );
+            }
+
+            set((state) => ({
+              queue: state.queue.map((c) =>
+                c.id === clipData.id
+                  ? { ...c, localVideoUri: persistedVideo, localThumbUri: persistedThumb }
+                  : c,
+              ),
+            }));
+          } catch (err) {
+            console.warn('[UploadStore] Background persistence error:', err);
+          }
+        })();
+
         // Clean dead clips and trigger queue processing immediately
         setTimeout(() => {
           void get()
-            .cleanDeadClips(activePickId)
+            .cleanDeadClips()
             .then(() => {
               void get().processQueue();
             });
@@ -212,12 +309,30 @@ export const useUploadStore = create<UploadStoreState>()(
       },
 
       removeClipFromQueue: (clipId) => {
+        const clip = get().queue.find((c) => c.id === clipId);
+        if (clip) {
+          if (clip.localVideoUri?.includes('pending_clips')) {
+            void LegacyFileSystem.deleteAsync(clip.localVideoUri, { idempotent: true }).catch(() => {});
+          }
+          if (clip.localThumbUri?.includes('pending_clips')) {
+            void LegacyFileSystem.deleteAsync(clip.localThumbUri, { idempotent: true }).catch(() => {});
+          }
+        }
         set((state) => ({
           queue: state.queue.filter((c) => c.id !== clipId),
         }));
       },
 
       clearQueueForPick: (pickId) => {
+        const targets = get().queue.filter((c) => c.pickId === pickId);
+        for (const clip of targets) {
+          if (clip.localVideoUri?.includes('pending_clips')) {
+            void LegacyFileSystem.deleteAsync(clip.localVideoUri, { idempotent: true }).catch(() => {});
+          }
+          if (clip.localThumbUri?.includes('pending_clips')) {
+            void LegacyFileSystem.deleteAsync(clip.localThumbUri, { idempotent: true }).catch(() => {});
+          }
+        }
         set((state) => ({
           queue: state.queue.filter((c) => c.pickId !== pickId),
         }));
@@ -239,9 +354,8 @@ export const useUploadStore = create<UploadStoreState>()(
         for (const clip of currentQueue) {
           if (clip.status === 'synced') continue;
 
-          // If pickId is passed, purge any non-synced clips from other picks
+          // If pickId is passed, only inspect clips for that pick, preserving other picks
           if (pickId && clip.pickId !== pickId) {
-            deadIds.push(clip.id);
             continue;
           }
 
@@ -266,14 +380,12 @@ export const useUploadStore = create<UploadStoreState>()(
       retryFailedForPick: (pickId: string) => {
         set((state) => ({
           isProcessing: activeUploadLoop ? state.isProcessing : false,
-          // Purge non-synced clips from other picks, and reset failed/uploading clips for this pick to queued
-          queue: state.queue
-            .filter((c) => c.status === 'synced' || c.pickId === pickId)
-            .map((c) =>
-              c.pickId === pickId && c.status !== 'synced'
-                ? { ...c, status: 'queued' as const, progress: 0, retryCount: 0 }
-                : c,
-            ),
+          // Preserve clips from other picks, and reset failed/uploading clips for this pick to queued
+          queue: state.queue.map((c) =>
+            c.pickId === pickId && c.status !== 'synced'
+              ? { ...c, status: 'queued' as const, progress: 0, retryCount: 0, nextRetryAt: undefined }
+              : c,
+          ),
         }));
 
         setTimeout(() => {
@@ -317,10 +429,51 @@ export const useUploadStore = create<UploadStoreState>()(
         set({ isProcessing: true });
 
         try {
+          // 0. Sync any pending offline voiceovers for already synced clips
+          const clipsWithPendingVo = get().queue.filter(
+            (c) => c.overlays?.voiceoverUri && !c.overlays?.voiceoverPath,
+          );
+          for (const voClip of clipsWithPendingVo) {
+            try {
+              const voInfo = await LegacyFileSystem.getInfoAsync(voClip.overlays!.voiceoverUri!);
+              if (voInfo.exists) {
+                const voPath = await uploadVoiceoverAudio(
+                  voClip.groupId,
+                  voClip.pickId,
+                  voClip.id,
+                  voClip.overlays!.voiceoverUri!,
+                );
+                const updatedOv: ClipOverlays = {
+                  ...voClip.overlays!,
+                  voiceoverPath: voPath,
+                };
+                set((state) => ({
+                  queue: state.queue.map((c) =>
+                    c.id === voClip.id ? { ...c, overlays: updatedOv } : c,
+                  ),
+                }));
+                if (voClip.dbClipId) {
+                  await apiUpdateClipEdits(voClip.dbClipId, { overlays: updatedOv });
+                }
+              }
+            } catch (voErr) {
+              console.warn('[Upload] Offline voiceover sync error:', voErr);
+            }
+          }
+
           while (true) {
+            const now = Date.now();
             const currentQueue = get().queue;
-            const pendingClips = currentQueue
-              .filter((c) => c.status !== 'synced')
+            const nonSynced = currentQueue.filter((c) => c.status !== 'synced');
+            if (nonSynced.length === 0) break;
+
+            const pendingClips = nonSynced
+              .filter(
+                (c) =>
+                  c.status === 'queued' ||
+                  c.status === 'uploading' ||
+                  (c.status === 'failed' && (!c.nextRetryAt || c.nextRetryAt <= now)),
+              )
               .sort((a, b) => {
                 // Prioritize fresh clips (0 retries) before repeatedly failing ones
                 if (a.retryCount !== b.retryCount) {
@@ -329,11 +482,21 @@ export const useUploadStore = create<UploadStoreState>()(
                 return a.position - b.position;
               });
 
-            if (pendingClips.length === 0) break;
+            if (pendingClips.length === 0) {
+              // Check if any non-synced clips are waiting for their nextRetryAt
+              const nextRetries = nonSynced
+                .filter((c) => c.status === 'failed' && c.nextRetryAt && c.nextRetryAt > now)
+                .map((c) => c.nextRetryAt! - now);
+              if (nextRetries.length > 0) {
+                const minWait = Math.min(...nextRetries);
+                setTimeout(() => {
+                  void get().processQueue();
+                }, Math.max(500, minWait));
+              }
+              break;
+            }
 
             const clip = pendingClips[0];
-            // If the next candidate has failed status, break out of loop so backoff setTimeout handles it
-            if (clip.status === 'failed') break;
 
             // 1. Verify local video file still exists & get file size in KB
             let fileSizeKb = 0;
@@ -363,7 +526,7 @@ export const useUploadStore = create<UploadStoreState>()(
             }));
 
             try {
-              // 2. Stream video natively directly from disk into Supabase Storage (120s timeout)
+              // 2. Stream video natively directly from disk into Supabase Storage
               console.log(
                 `[Upload 1/3] Streaming video (${fileSizeKb} KB):`,
                 clip.localVideoUri,
@@ -392,7 +555,7 @@ export const useUploadStore = create<UploadStoreState>()(
                 ),
               }));
 
-              // 3. Stream thumbnail safely if present (handles cache path permissions and base64 fallback)
+              // 3. Stream thumbnail safely if present
               if (clip.localThumbUri) {
                 try {
                   const thumbInfo = await LegacyFileSystem.getInfoAsync(clip.localThumbUri);
@@ -490,6 +653,7 @@ export const useUploadStore = create<UploadStoreState>()(
                         status: 'synced',
                         progress: 1.0,
                         dbClipId: inserted.id,
+                        nextRetryAt: undefined,
                       }
                     : c,
                 ),
@@ -498,10 +662,10 @@ export const useUploadStore = create<UploadStoreState>()(
               console.warn('[Upload Failed Step]:', err);
               const nextRetry = clip.retryCount + 1;
               void track('clip_upload_failed', { pickId: clip.pickId, retryCount: nextRetry });
-              const delay =
-                BACKOFF_DELAYS_MS[
-                  Math.min(nextRetry - 1, BACKOFF_DELAYS_MS.length - 1)
-                ];
+
+              // Exponential backoff: 2s, 4s, 8s, 16s, 32s, max 60s
+              const delay = Math.min(60000, 1000 * Math.pow(2, nextRetry));
+              const nextRetryAt = Date.now() + delay;
 
               set((state) => ({
                 queue: state.queue.map((c) =>
@@ -510,6 +674,7 @@ export const useUploadStore = create<UploadStoreState>()(
                         ...c,
                         status: 'failed',
                         retryCount: nextRetry,
+                        nextRetryAt,
                       }
                     : c,
                 ),
@@ -532,17 +697,20 @@ export const useUploadStore = create<UploadStoreState>()(
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({
         queue: state.queue.map((c) =>
-          c.status !== 'synced' ? { ...c, status: 'queued', progress: 0, retryCount: 0 } : c,
+          c.status !== 'synced'
+            ? { ...c, status: 'queued', progress: 0, retryCount: 0, nextRetryAt: undefined }
+            : c,
         ),
       }),
       onRehydrateStorage: () => (state) => {
+        registerRetryListeners();
         if (state) {
           activeUploadLoop = false;
           state.isProcessing = false;
           // Reset any non-synced clip to queued with 0 progress and 0 retries so they try again immediately
           state.queue = state.queue.map((c) =>
             c.status !== 'synced'
-              ? { ...c, status: 'queued', progress: 0, retryCount: 0 }
+              ? { ...c, status: 'queued', progress: 0, retryCount: 0, nextRetryAt: undefined }
               : c,
           );
 
@@ -557,3 +725,6 @@ export const useUploadStore = create<UploadStoreState>()(
     },
   ),
 );
+
+// Register listeners on module load
+registerRetryListeners();

@@ -115,7 +115,11 @@ export default function SettingsScreen() {
 
   const handleOpenLegalDoc = async (docType: 'privacy' | 'terms' | 'guidelines') => {
     void Haptics.selectionAsync().catch(() => {});
-    const externalUrl = process.env[`EXPO_PUBLIC_${docType.toUpperCase()}_URL`];
+    const externalUrl = {
+      privacy: process.env.EXPO_PUBLIC_PRIVACY_URL,
+      terms: process.env.EXPO_PUBLIC_TERMS_URL,
+      guidelines: process.env.EXPO_PUBLIC_GUIDELINES_URL,
+    }[docType];
     if (externalUrl) {
       try {
         await WebBrowser.openBrowserAsync(externalUrl);

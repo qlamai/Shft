@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, StyleSheet, ScrollView, TextInput } from 'react-native';
+import { View, StyleSheet, ScrollView, TextInput, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { BottomSheetModal } from '@gorhom/bottom-sheet';
+import * as Updates from 'expo-updates';
 import { Haptics } from '@/lib/haptics';
 
 import { AppText } from '@/components/AppText';
@@ -14,7 +15,7 @@ import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { FindFriendsModal } from '@/components/FindFriendsModal';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMyProfile } from '@/hooks/useProfile';
 import { useSubscription } from '@/hooks/useSubscription';
 import {
@@ -26,11 +27,14 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { useTranslation } from '@/lib/i18n';
 import { supabase, signOutUser } from '@/lib/supabase';
+import { logOutPurchases } from '@/lib/purchases';
+import { clearWidgetData } from '@/lib/widgetBridge';
 import { ENABLE_PAYMENTS } from '@/config/features';
 import { Colors, Radii, Spacing } from '@/theme';
 
 export default function ProfileScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { t, language, setLanguage } = useTranslation();
   const { data: profile, isLoading } = useMyProfile();
   const { isPlus } = useSubscription();
@@ -48,8 +52,34 @@ export default function ProfileScreen() {
   const [savingPhone, setSavingPhone] = useState(false);
   const [findFriendsVisible, setFindFriendsVisible] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const phoneSheetRef = useRef<BottomSheetModal>(null);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    void Haptics.selectionAsync().catch(() => {});
+    if (!Updates.isEnabled) {
+      setToastMessage('Updates disabled in development mode');
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const update = await Updates.checkForUpdateAsync();
+      if (update.isAvailable) {
+        setToastMessage('Downloading update…');
+        await Updates.fetchUpdateAsync();
+        await Updates.reloadAsync();
+      } else {
+        setToastMessage('Up to date');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Update check failed';
+      setToastMessage(msg);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     void getMyContactDiscoverability().then((state) => {
@@ -130,6 +160,10 @@ export default function ProfileScreen() {
 
   const handleLogout = async () => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    useAppStore.getState().clearUserSessionState();
+    queryClient.clear();
+    void logOutPurchases().catch(() => {});
+    void clearWidgetData().catch(() => {});
     await signOutUser();
     router.replace('/(auth)/welcome');
   };
@@ -289,11 +323,15 @@ export default function ProfileScreen() {
         </GroupedList>
 
         {/* OTA Version Badge */}
-        <View style={styles.versionContainer}>
+        <Pressable
+          onPress={handleCheckUpdate}
+          hitSlop={10}
+          style={styles.versionContainer}
+        >
           <AppText variant="caption" color="secondary" style={styles.versionText}>
-            v1.0.0 (ota-3)
+            {Updates.channel ? `v1.0.0 (ota-3) · ${Updates.channel}` : 'v1.0.0 (ota-3)'}
           </AppText>
-        </View>
+        </Pressable>
       </ScrollView>
 
       {/* Phone Prompt Sheet for Contact Discovery */}

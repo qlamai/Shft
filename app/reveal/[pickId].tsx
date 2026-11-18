@@ -171,6 +171,18 @@ export default function RevealScreen() {
   const detailsOpacity = useSharedValue(0);
 
   const hapticFiredRef = useRef(false);
+  const audioPlayerRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        audioPlayerRef.current?.release();
+        audioPlayerRef.current = null;
+      } catch {
+        // Fail silently
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isLoading || !pick) return;
@@ -209,9 +221,8 @@ export default function RevealScreen() {
         // Optional soft tone if enabled in settings
         if (soundsEnabled) {
           try {
-            const player = createAudioPlayer({
-              uri: 'https://cdn.freesound.org/previews/220/220170_4100837-lq.mp3',
-            });
+            const player = createAudioPlayer(require('@/assets/sounds/reveal.wav'));
+            audioPlayerRef.current = player;
             player.play();
           } catch {
             // Fail silently
@@ -220,7 +231,15 @@ export default function RevealScreen() {
       }
     }, 600);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      try {
+        audioPlayerRef.current?.release();
+        audioPlayerRef.current = null;
+      } catch {
+        // Fail silently
+      }
+    };
   }, [
     isLoading,
     pick,

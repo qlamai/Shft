@@ -1,13 +1,33 @@
 {
+  "cleanUrls": true,
   "rewrites": [
     {
       "source": "/j/:code",
       "destination": "/index.html"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!\\.well-known(?:/.*)?$).*)",
       "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/\\.well-known/apple-app-site-association",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ]
+    },
+    {
+      "source": "/\\.well-known/assetlinks.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        }
+      ]
     }
   ]
 }
-

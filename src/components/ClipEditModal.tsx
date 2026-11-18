@@ -6,6 +6,7 @@ import {
   Pressable,
   TextInput,
   ScrollView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -97,6 +98,7 @@ export function ClipEditModal({
   const [isRecordingVo, setIsRecordingVo] = useState(false);
   const [voDurationSec, setVoDurationSec] = useState(0);
   const voTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isVoPressHeldRef = useRef(false);
 
   // Status message
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -270,6 +272,7 @@ export function ClipEditModal({
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
   const stopVoiceoverRecording = useCallback(async () => {
+    isVoPressHeldRef.current = false;
     if (voTimerRef.current) {
       clearInterval(voTimerRef.current);
       voTimerRef.current = null;
@@ -294,8 +297,10 @@ export function ClipEditModal({
   }, [recorder, showStatus]);
 
   const startVoiceoverRecording = async () => {
+    isVoPressHeldRef.current = true;
     try {
       const { granted } = await requestRecordingPermissionsAsync();
+      if (!isVoPressHeldRef.current) return;
       if (!granted) {
         showStatus('Microphone permission required for voiceover.');
         return;
@@ -306,7 +311,11 @@ export function ClipEditModal({
         allowsRecording: true,
         interruptionMode: 'mixWithOthers',
       });
+      if (!isVoPressHeldRef.current) return;
+
       await recorder.prepareToRecordAsync();
+      if (!isVoPressHeldRef.current) return;
+
       recorder.record();
       setIsRecordingVo(true);
       setVoDurationSec(0);
@@ -569,6 +578,7 @@ export function ClipEditModal({
               style={StyleSheet.absoluteFill}
               contentFit="cover"
               nativeControls={false}
+              surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
             />
 
             <ClipOverlayView

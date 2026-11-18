@@ -128,7 +128,12 @@ const errorBoundaryStyles = StyleSheet.create({
 function AuthWatcher() {
   const router = useRouter();
   const segments = useSegments();
+  const segmentsRef = React.useRef(segments);
   const isAuthReadyRef = React.useRef(false);
+
+  useEffect(() => {
+    segmentsRef.current = segments;
+  }, [segments]);
 
   useEffect(() => {
     let cleanupNotifications: (() => void) | undefined;
@@ -149,7 +154,7 @@ function AuthWatcher() {
         data: { subscription },
       } = supabase.auth.onAuthStateChange(async (event, session) => {
         try {
-          const rootSegment = segments[0];
+          const rootSegment = segmentsRef.current[0];
 
           // Never redirect while cold-start auth resolution is still in progress
           if (!isAuthReadyRef.current && event === 'INITIAL_SESSION') {
@@ -157,6 +162,7 @@ function AuthWatcher() {
           }
 
           if (event === 'SIGNED_OUT') {
+            queryClient.clear();
             if (rootSegment !== '(auth)' && rootSegment !== 'dev') {
               router.replace('/(auth)/welcome');
             }
@@ -173,15 +179,15 @@ function AuthWatcher() {
                 .single();
 
               if (!profile?.username) {
-                if (rootSegment === '(auth)') {
+                if (segmentsRef.current[0] === '(auth)') {
                   router.replace('/(auth)/setup');
                 }
-              } else if (rootSegment === '(auth)') {
+              } else if (segmentsRef.current[0] === '(auth)') {
                 router.replace('/(tabs)');
               }
             } catch {
               // On transient network or profile check failure, only route if user is still in the auth flow
-              if (rootSegment === '(auth)') {
+              if (segmentsRef.current[0] === '(auth)') {
                 router.replace('/(auth)/setup');
               }
             }
@@ -210,7 +216,7 @@ function AuthWatcher() {
       cleanupNotifications?.();
       authSub?.unsubscribe();
     };
-  }, [segments, router]);
+  }, [router]);
 
   return null;
 }
@@ -233,16 +239,17 @@ export default function RootLayout() {
 
   const [forceReady, setForceReady] = React.useState(!isAndroid);
 
-  // Auto-apply OTA updates on launch in production standalone builds
+  // Auto-fetch OTA updates in background without abruptly reloading mid-session
   useEffect(() => {
     if (__DEV__) return;
 
     async function checkOtaUpdates() {
       try {
+        if (!Updates.isEnabled) return;
         const update = await Updates.checkForUpdateAsync();
         if (update.isAvailable) {
           await Updates.fetchUpdateAsync();
-          await Updates.reloadAsync();
+          // Silently cached for next cold start
         }
       } catch (err) {
         // Non-critical: ignore offline or server connection failures

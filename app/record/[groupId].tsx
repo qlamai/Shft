@@ -20,7 +20,7 @@ import * as VideoThumbnails from 'expo-video-thumbnails';
 import * as Crypto from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library';
-import * as LegacyFileSystem from 'expo-file-system';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import Constants from 'expo-constants';
 import { Feather } from '@expo/vector-icons';
 import { Image } from 'expo-image';
@@ -241,9 +241,11 @@ export default function RecordScreen() {
 
   // Recording state
   const [isRecording, setIsRecording] = useState(false);
+  const isRecordingRef = useRef(false);
   const isRecordingStartingRef = useRef(false);
   const [recordDuration, setRecordDuration] = useState(0);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Review mode & preview
   const [isReviewMode, setIsReviewMode] = useState(false);
@@ -270,6 +272,19 @@ export default function RecordScreen() {
   const guidelinesSheetRef = useRef<BottomSheetModal>(null);
   const guidelinesAgreed = useAppStore((state) => state.guidelinesAgreed);
   const setGuidelinesAgreed = useAppStore((state) => state.setGuidelinesAgreed);
+
+  useEffect(() => {
+    return () => {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+      if (recordDurationIntervalRef.current) {
+        clearInterval(recordDurationIntervalRef.current);
+        recordDurationIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   // Auto-process queue and clean missing files on mount
   useEffect(() => {
@@ -435,6 +450,7 @@ export default function RecordScreen() {
 
     try {
       isRecordingStartingRef.current = true;
+      isRecordingRef.current = true;
       setIsRecording(true);
       setRecordDuration(0);
       recordStartTimeRef.current = Date.now();
@@ -475,7 +491,7 @@ export default function RecordScreen() {
   };
 
   const stopRecording = async () => {
-    if (!isRecording) return;
+    if (!isRecording && !isRecordingRef.current && !isRecordingStartingRef.current) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
     if (cameraRef.current) {
@@ -486,6 +502,7 @@ export default function RecordScreen() {
 
   const resetRecordingState = () => {
     isRecordingStartingRef.current = false;
+    isRecordingRef.current = false;
     setIsRecording(false);
     if (recordDurationIntervalRef.current) {
       clearInterval(recordDurationIntervalRef.current);
@@ -503,18 +520,22 @@ export default function RecordScreen() {
       return;
     }
 
-    if (isRecording || isRecordingStartingRef.current) return;
+    if (isRecording || isRecordingRef.current || isRecordingStartingRef.current) return;
 
     if (timerSec > 0) {
+      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
       setCountdown(timerSec);
       let remaining = timerSec;
-      const countTimer = setInterval(() => {
+      countdownTimerRef.current = setInterval(() => {
         remaining -= 1;
         if (remaining > 0) {
           setCountdown(remaining);
           void Haptics.selectionAsync().catch(() => {});
         } else {
-          clearInterval(countTimer);
+          if (countdownTimerRef.current) {
+            clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
+          }
           setCountdown(null);
           void startActualRecording();
         }
@@ -525,7 +546,12 @@ export default function RecordScreen() {
   };
 
   const handlePressOut = () => {
-    if (isRecording) {
+    if (countdownTimerRef.current) {
+      clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+      setCountdown(null);
+    }
+    if (isRecording || isRecordingRef.current || isRecordingStartingRef.current) {
       void stopRecording();
     }
   };

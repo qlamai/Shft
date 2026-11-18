@@ -10,6 +10,7 @@ const CACHE_DIR = `${LegacyFileSystem.cacheDirectory}shft_video_cache/`;
 const META_KEY = 'shft_video_cache_meta_v1';
 
 export interface CacheEntry {
+  cacheKey: string;
   remoteUrl: string;
   localUri: string;
   sizeBytes: number;
@@ -20,23 +21,32 @@ type CacheMetaIndex = Record<string, CacheEntry>;
 
 let memoryIndex: CacheMetaIndex | null = null;
 let isInitialising = false;
+const inFlightDownloads = new Map<string, Promise<string>>();
+let savePromiseChain: Promise<void> = Promise.resolve();
 
 /**
- * Deterministically hash or sanitize remote URL to create a safe local filename.
+ * Returns a tokenless base URL so varying signed tokens or cache busters
+ * resolve to the exact same cache entry.
+ */
+export function getCacheKey(url: string): string {
+  if (!url) return '';
+  return url.split('?')[0];
+}
+
+/**
+ * Deterministically hash tokenless base URL to create a safe local filename.
  */
 function getFileNameForUrl(url: string): string {
-  // Extract file extension or default to .mp4
-  const clean = url.split('?')[0];
+  const clean = getCacheKey(url);
   const ext = clean.endsWith('.jpg') ? '.jpg' : '.mp4';
 
-  // Simple string hash
   let hash = 0;
-  for (let i = 0; i < url.length; i++) {
-    hash = (hash << 5) - hash + url.charCodeAt(i);
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash << 5) - hash + clean.charCodeAt(i);
     hash |= 0;
   }
   const positive = Math.abs(hash).toString(36);
-  return `v_${positive}_${Date.now().toString(36).slice(-4)}${ext}`;
+  return `v_${positive}${ext}`;
 }
 
 async function loadMetaIndex(): Promise<CacheMetaIndex> {
@@ -52,13 +62,18 @@ async function loadMetaIndex(): Promise<CacheMetaIndex> {
   return memoryIndex;
 }
 
-async function saveMetaIndex(index: CacheMetaIndex): Promise<void> {
+function saveMetaIndex(index: CacheMetaIndex): Promise<void> {
   memoryIndex = index;
-  try {
-    await AsyncStorage.setItem(META_KEY, JSON.stringify(index));
-  } catch (err) {
-    console.warn('[VideoCache] saveMetaIndex error:', err);
-  }
+  savePromiseChain = savePromiseChain
+    .then(async () => {
+      try {
+        await AsyncStorage.setItem(META_KEY, JSON.stringify(index));
+      } catch (err) {
+        console.warn('[VideoCache] saveMetaIndex error:', err);
+      }
+    })
+    .catch(() => {});
+  return savePromiseChain;
 }
 
 /**
@@ -85,8 +100,9 @@ export async function initVideoCache(): Promise<void> {
  */
 export async function getCachedVideoUri(remoteUrl: string): Promise<string | null> {
   if (!remoteUrl) return null;
+  const key = getCacheKey(remoteUrl);
   const index = await loadMetaIndex();
-  const entry = index[remoteUrl];
+  const entry = index[key] || index[remoteUrl];
   if (!entry) return null;
 
   try {
@@ -98,6 +114,7 @@ export async function getCachedVideoUri(remoteUrl: string): Promise<string | nul
       return entry.localUri;
     } else {
       // Stale entry
+      delete index[key];
       delete index[remoteUrl];
       void saveMetaIndex(index);
       return null;
@@ -147,7 +164,7 @@ async function evictOldestIfNeeded(): Promise<void> {
     try {
       await LegacyFileSystem.deleteAsync(entry.localUri, { idempotent: true });
       totalBytes -= entry.sizeBytes || 0;
-      delete index[entry.remoteUrl];
+      delete index[entry.cacheKey || entry.remoteUrl];
     } catch {
       // Continue next eviction
     }
@@ -158,44 +175,61 @@ async function evictOldestIfNeeded(): Promise<void> {
 
 /**
  * Downloads a remote video / clip to local disk cache with LRU eviction.
+ * Uses in-flight deduplication to avoid duplicate downloads of the same media.
  * Returns local file URI if successful, or remoteUrl if download fails.
  */
 export async function prefetchVideo(remoteUrl: string): Promise<string> {
   if (!remoteUrl || !remoteUrl.startsWith('http')) return remoteUrl;
 
-  await initVideoCache();
-
-  // 1. Check existing
-  const existing = await getCachedVideoUri(remoteUrl);
-  if (existing) return existing;
-
-  const targetFilename = getFileNameForUrl(remoteUrl);
-  const targetUri = `${CACHE_DIR}${targetFilename}`;
-
-  try {
-    const downloadResult = await LegacyFileSystem.downloadAsync(remoteUrl, targetUri);
-    if (downloadResult.status === 200) {
-      const fileInfo = await LegacyFileSystem.getInfoAsync(targetUri);
-      const sizeBytes = fileInfo.exists && typeof fileInfo.size === 'number' ? fileInfo.size : 0;
-
-      const index = await loadMetaIndex();
-      index[remoteUrl] = {
-        remoteUrl,
-        localUri: targetUri,
-        sizeBytes,
-        lastAccessedAt: Date.now(),
-      };
-      await saveMetaIndex(index);
-
-      // Enforce 250 MB ceiling
-      void evictOldestIfNeeded();
-      return targetUri;
-    }
-  } catch (err) {
-    console.warn('[VideoCache] Prefetch failed for:', remoteUrl, err);
+  const key = getCacheKey(remoteUrl);
+  const inFlight = inFlightDownloads.get(key);
+  if (inFlight) {
+    return inFlight;
   }
 
-  return remoteUrl;
+  const downloadPromise = (async () => {
+    await initVideoCache();
+
+    // 1. Check existing
+    const existing = await getCachedVideoUri(remoteUrl);
+    if (existing) return existing;
+
+    const targetFilename = getFileNameForUrl(key);
+    const targetUri = `${CACHE_DIR}${targetFilename}`;
+
+    try {
+      const downloadResult = await LegacyFileSystem.downloadAsync(remoteUrl, targetUri);
+      if (downloadResult.status === 200) {
+        const fileInfo = await LegacyFileSystem.getInfoAsync(targetUri);
+        const sizeBytes = fileInfo.exists && typeof fileInfo.size === 'number' ? fileInfo.size : 0;
+
+        const index = await loadMetaIndex();
+        index[key] = {
+          cacheKey: key,
+          remoteUrl,
+          localUri: targetUri,
+          sizeBytes,
+          lastAccessedAt: Date.now(),
+        };
+        await saveMetaIndex(index);
+
+        // Enforce 250 MB ceiling
+        void evictOldestIfNeeded();
+        return targetUri;
+      }
+    } catch (err) {
+      console.warn('[VideoCache] Prefetch failed for:', remoteUrl, err);
+    }
+
+    return remoteUrl;
+  })();
+
+  inFlightDownloads.set(key, downloadPromise);
+  try {
+    return await downloadPromise;
+  } finally {
+    inFlightDownloads.delete(key);
+  }
 }
 
 /**

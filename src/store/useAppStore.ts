@@ -15,6 +15,8 @@ function getDefaultLanguage(): 'en' | 'hi' {
 interface AppState {
   joinIntent: boolean;
   setJoinIntent: (intent: boolean) => void;
+  pendingInviteCode: string | null;
+  setPendingInviteCode: (code: string | null) => void;
   cameraAgreed: boolean;
   setCameraAgreed: (agreed: boolean) => void;
   notificationsAgreed: boolean;
@@ -22,6 +24,7 @@ interface AppState {
   guidelinesAgreed: boolean;
   setGuidelinesAgreed: (agreed: boolean) => void;
   resetOnboardingFlags: () => void;
+  clearUserSessionState: () => void;
 
   // Sounds setting (off by default)
   soundsEnabled: boolean;
@@ -58,6 +61,8 @@ export const useAppStore = create<AppState>()(
     (set, get) => ({
       joinIntent: false,
       setJoinIntent: (intent) => set({ joinIntent: intent }),
+      pendingInviteCode: null,
+      setPendingInviteCode: (code) => set({ pendingInviteCode: code }),
       cameraAgreed: false,
       setCameraAgreed: (agreed) => set({ cameraAgreed: agreed }),
       notificationsAgreed: false,
@@ -70,6 +75,13 @@ export const useAppStore = create<AppState>()(
           cameraAgreed: false,
           notificationsAgreed: false,
           guidelinesAgreed: false,
+        }),
+      clearUserSessionState: () =>
+        set({
+          pendingInviteCode: null,
+          seenPickIds: [],
+          devPlanOverride: null,
+          joinIntent: false,
         }),
 
       soundsEnabled: false,

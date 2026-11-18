@@ -102,6 +102,8 @@ export async function syncPushToken(): Promise<void> {
   }
 }
 
+let lastHandledNotificationId: string | null = null;
+
 /**
  * Attaches notification response listeners for both cold start and background/foreground taps.
  * Opens data.url if provided.
@@ -110,6 +112,13 @@ export function setupNotificationListeners(router: AppRouter): () => void {
   // 1. Cold start: check if app was opened via tapping a notification
   Notifications.getLastNotificationResponseAsync().then((response) => {
     if (response) {
+      const notificationId = response.notification.request.identifier;
+      if (notificationId && notificationId === lastHandledNotificationId) {
+        return;
+      }
+      if (notificationId) {
+        lastHandledNotificationId = notificationId;
+      }
       void track('reminder_opened', {
         type: String(response.notification.request.content.data?.type ?? 'cold_start'),
       });
@@ -125,6 +134,10 @@ export function setupNotificationListeners(router: AppRouter): () => void {
   // 2. Foreground / background notification tap listener
   const subscription = Notifications.addNotificationResponseReceivedListener(
     (response) => {
+      const notificationId = response.notification.request.identifier;
+      if (notificationId) {
+        lastHandledNotificationId = notificationId;
+      }
       void track('reminder_opened', {
         type: String(response.notification.request.content.data?.type ?? 'push'),
       });

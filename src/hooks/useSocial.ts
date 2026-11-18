@@ -111,6 +111,9 @@ export function useMarkViewed() {
     mutationFn: (vlogId: string) => markViewed(vlogId),
     onSuccess: (_data, vlogId) => {
       void qc.invalidateQueries({ queryKey: socialKeys.viewers(vlogId) });
+      void qc.invalidateQueries({ queryKey: ['group-latest-vlog-status'] });
+      void qc.invalidateQueries({ queryKey: ['groupDays'] });
+      void qc.invalidateQueries({ queryKey: ['group-days'] });
     },
   });
 }
@@ -155,6 +158,11 @@ export function useBlock() {
       void qc.invalidateQueries({ queryKey: ['groups'] });
       void qc.invalidateQueries({ queryKey: ['members'] });
       void qc.invalidateQueries({ queryKey: ['groupDays'] });
+      void qc.invalidateQueries({ queryKey: ['group-days'] });
+      void qc.invalidateQueries({ queryKey: ['group-today'] });
+      void qc.invalidateQueries({ queryKey: ['group-latest-vlog-status'] });
+      void qc.invalidateQueries({ queryKey: ['on-this-day'] });
+      void qc.invalidateQueries({ queryKey: ['camera-eligible-groups'] });
     },
   });
 }
@@ -172,6 +180,11 @@ export function useUnblock() {
       void qc.invalidateQueries({ queryKey: ['groups'] });
       void qc.invalidateQueries({ queryKey: ['members'] });
       void qc.invalidateQueries({ queryKey: ['groupDays'] });
+      void qc.invalidateQueries({ queryKey: ['group-days'] });
+      void qc.invalidateQueries({ queryKey: ['group-today'] });
+      void qc.invalidateQueries({ queryKey: ['group-latest-vlog-status'] });
+      void qc.invalidateQueries({ queryKey: ['on-this-day'] });
+      void qc.invalidateQueries({ queryKey: ['camera-eligible-groups'] });
     },
   });
 }

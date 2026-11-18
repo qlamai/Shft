@@ -1,18 +1,23 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useState } from 'react';
+import { View, StyleSheet, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import Animated, { FadeIn } from 'react-native-reanimated';
+import * as Updates from 'expo-updates';
 
 import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
+import { Toast } from '@/components/Toast';
+import { Haptics } from '@/lib/haptics';
 import { useAppStore } from '@/store/useAppStore';
 import { Colors, Spacing } from '@/theme';
 
 export default function WelcomeScreen() {
   const router = useRouter();
   const setJoinIntent = useAppStore((state) => state.setJoinIntent);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const handleContinue = () => {
     setJoinIntent(false);
@@ -22,6 +27,31 @@ export default function WelcomeScreen() {
   const handleJoinWithCode = () => {
     setJoinIntent(true);
     router.push('/(auth)/login');
+  };
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    void Haptics.selectionAsync().catch(() => {});
+    if (!Updates.isEnabled) {
+      setToastMessage('Updates disabled in development mode');
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const update = await Updates.checkForUpdateAsync();
+      if (update.isAvailable) {
+        setToastMessage('Downloading update…');
+        await Updates.fetchUpdateAsync();
+        await Updates.reloadAsync();
+      } else {
+        setToastMessage('Up to date');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Update check failed';
+      setToastMessage(msg);
+    } finally {
+      setCheckingUpdate(false);
+    }
   };
 
   return (
@@ -77,11 +107,19 @@ export default function WelcomeScreen() {
             onPress={handleJoinWithCode}
             style={styles.joinButton}
           />
-          <AppText variant="caption" color="secondary" style={styles.versionText}>
-            v1.0.0 (ota-3)
-          </AppText>
+          <Pressable onPress={handleCheckUpdate} hitSlop={10} style={styles.versionPressable}>
+            <AppText variant="caption" color="secondary" style={styles.versionText}>
+              {Updates.channel ? `v1.0.0 (ota-3) · ${Updates.channel}` : 'v1.0.0 (ota-3)'}
+            </AppText>
+          </Pressable>
         </View>
       </View>
+
+      <Toast
+        message={toastMessage ?? ''}
+        visible={toastMessage !== null}
+        onHide={() => setToastMessage(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -130,6 +168,12 @@ const styles = StyleSheet.create({
   },
   joinButton: {
     marginTop: Spacing.xs,
+  },
+  versionPressable: {
+    paddingVertical: Spacing.xs,
+    paddingHorizontal: Spacing.s,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   versionText: {
     marginTop: Spacing.s,

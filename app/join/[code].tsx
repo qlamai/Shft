@@ -27,6 +27,8 @@ import { joinGroup } from '@/lib/api';
 import { groupKeys, useMyGroups } from '@/hooks/useGroups';
 import { useSubscription } from '@/hooks/useSubscription';
 import { track } from '@/lib/analytics';
+import { supabase } from '@/lib/supabase';
+import { useAppStore } from '@/store/useAppStore';
 import { ENABLE_PAYMENTS } from '@/config/features';
 import { Colors, Spacing } from '@/theme';
 
@@ -36,6 +38,9 @@ export default function JoinGroupScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const params = useLocalSearchParams<{ code?: string }>();
+
+  const setPendingInviteCode = useAppStore((state) => state.setPendingInviteCode);
+  const setJoinIntent = useAppStore((state) => state.setJoinIntent);
 
   const initialCode =
     params.code && params.code !== 'CODE'
@@ -134,31 +139,53 @@ export default function JoinGroupScreen() {
     }
   };
 
-  // If code was provided via deep link, trigger submit once mounted; otherwise check clipboard for copied web invite code
+  const handlePasteCode = async () => {
+    try {
+      void Haptics.selectionAsync().catch(() => {});
+      const clipText = await Clipboard.getStringAsync();
+      if (!clipText) {
+        setToastMessage('Clipboard is empty.');
+        return;
+      }
+      const cleaned = clipText.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LENGTH);
+      if (cleaned.length > 0) {
+        handleCodeChange(cleaned);
+      } else {
+        setToastMessage('No valid invite code in clipboard.');
+      }
+    } catch {
+      setToastMessage('Could not read clipboard.');
+    }
+  };
+
+  // Gate /join/[code] behind authentication; redirect unauthenticated users to welcome with pending invite saved
   useEffect(() => {
-    if (initialCode.length === CODE_LENGTH) {
-      void track('invite_link_opened', { code: initialCode });
-      void handleJoin(initialCode);
-      return;
+    let isMounted = true;
+    async function checkAuthAndJoin() {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!isMounted) return;
+
+      if (!session) {
+        if (initialCode) {
+          setPendingInviteCode(initialCode);
+        }
+        setJoinIntent(true);
+        router.replace('/(auth)/welcome');
+        return;
+      }
+
+      if (initialCode.length === CODE_LENGTH) {
+        void track('invite_link_opened', { code: initialCode });
+        void handleJoin(initialCode);
+      }
     }
 
-    let isMounted = true;
-    void Clipboard.getStringAsync()
-      .then((clipText) => {
-        if (!isMounted || !clipText) return;
-        const cleaned = clipText.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-        if (cleaned.length === CODE_LENGTH) {
-          setCode(cleaned);
-          void track('install_from_invite', { code: cleaned });
-        }
-      })
-      .catch(() => {});
-
+    void checkAuthAndJoin();
     return () => {
       isMounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initialCode]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -222,6 +249,12 @@ export default function JoinGroupScreen() {
                   editable={!loading}
                 />
               </Animated.View>
+
+              <TextButton
+                label="Paste code"
+                onPress={handlePasteCode}
+                style={styles.pasteButton}
+              />
             </View>
 
             {/* Bottom action button */}
@@ -322,5 +355,9 @@ const styles = StyleSheet.create({
   },
   footer: {
     paddingBottom: Spacing.m,
+  },
+  pasteButton: {
+    marginTop: Spacing.l,
+    alignSelf: 'center',
   },
 });

@@ -52,22 +52,39 @@ export function useShareVlog(vlog?: Vlog | null, clips?: Clip[] | null) {
       if (isCancelledRef.current) return;
 
       // 2. Determine best video path to download & share:
-      // Primary: clips/{groupId}/{pickId}/share.mp4 (stitched with end card & watermark)
+      // Primary: magic.mp4 if magic cut used, or clips/{groupId}/{pickId}/share.mp4 (stitched with end card & watermark)
       // Fallback 1: vlog.stitched_path
       // Fallback 2: first clip
       let signedUrl: string | null = null;
+      let variant: 'magic' | 'stitched' | 'fallback' = 'fallback';
 
-      if (vlog.group_id && vlog.pick_id) {
+      if (vlog.use_magic_cut && vlog.group_id && vlog.pick_id) {
+        signedUrl = await getSignedMediaUrl(`${vlog.group_id}/${vlog.pick_id}/magic.mp4`);
+        if (signedUrl) {
+          variant = 'magic';
+        }
+      }
+
+      if (!signedUrl && vlog.group_id && vlog.pick_id) {
         // Try share.mp4 first
         signedUrl = await getSignedMediaUrl(`${vlog.group_id}/${vlog.pick_id}/share.mp4`);
+        if (signedUrl) {
+          variant = 'stitched';
+        }
       }
 
       if (!signedUrl && vlog.stitched_path) {
         signedUrl = await getSignedMediaUrl(vlog.stitched_path);
+        if (signedUrl) {
+          variant = 'stitched';
+        }
       }
 
       if (!signedUrl && clips && clips.length > 0 && clips[0]?.storage_path) {
         signedUrl = await getSignedMediaUrl(clips[0].storage_path);
+        if (signedUrl) {
+          variant = 'fallback';
+        }
       }
 
       if (!signedUrl) {
@@ -75,8 +92,8 @@ export function useShareVlog(vlog?: Vlog | null, clips?: Clip[] | null) {
         return;
       }
 
-      // 3. Download target video to local cache
-      const cachedFileUri = `${LegacyFileSystem.cacheDirectory}share_${vlog.id}.mp4`;
+      // 3. Download target video to local cache keyed by variant
+      const cachedFileUri = `${LegacyFileSystem.cacheDirectory}share_${vlog.id}_${variant}.mp4`;
       const fileInfo = await LegacyFileSystem.getInfoAsync(cachedFileUri);
 
       let localUri = cachedFileUri;

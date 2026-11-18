@@ -1,5 +1,5 @@
-import React from 'react';
-import { View, StyleSheet, Dimensions } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, StyleSheet, Dimensions, LayoutChangeEvent } from 'react-native';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -25,16 +25,21 @@ function DraggableOverlayItem({
   onUpdate,
   onSelect,
   isSelected,
+  containerSize,
 }: {
   item: OverlayItem;
   editable?: boolean;
   onUpdate?: (id: string, updates: Partial<OverlayItem>) => void;
   onSelect?: (id: string) => void;
   isSelected?: boolean;
+  containerSize: { width: number; height: number };
 }) {
-  // item.x and item.y are normalized 0..1 coordinates relative to screen
-  const initialX = item.x * SCREEN_WIDTH;
-  const initialY = item.y * SCREEN_HEIGHT;
+  const containerW = containerSize.width || SCREEN_WIDTH;
+  const containerH = containerSize.height || SCREEN_HEIGHT;
+
+  // item.x and item.y are normalized 0..1 coordinates relative to measured container
+  const initialX = item.x * containerW;
+  const initialY = item.y * containerH;
 
   const translationX = useSharedValue(initialX);
   const translationY = useSharedValue(initialY);
@@ -44,6 +49,12 @@ function DraggableOverlayItem({
   const prevY = useSharedValue(initialY);
   const prevScale = useSharedValue(item.scale || 1);
 
+  useEffect(() => {
+    translationX.value = item.x * containerW;
+    translationY.value = item.y * containerH;
+    scale.value = item.scale || 1;
+  }, [item.x, item.y, item.scale, containerW, containerH, translationX, translationY, scale]);
+
   const panGesture = Gesture.Pan()
     .runOnJS(true)
     .onStart(() => {
@@ -52,13 +63,13 @@ function DraggableOverlayItem({
       onSelect?.(item.id);
     })
     .onUpdate((e) => {
-      translationX.value = Math.max(20, Math.min(SCREEN_WIDTH - 40, prevX.value + e.translationX));
-      translationY.value = Math.max(80, Math.min(SCREEN_HEIGHT - 120, prevY.value + e.translationY));
+      translationX.value = Math.max(10, Math.min(containerW - 30, prevX.value + e.translationX));
+      translationY.value = Math.max(20, Math.min(containerH - 40, prevY.value + e.translationY));
     })
     .onEnd(() => {
       onUpdate?.(item.id, {
-        x: translationX.value / SCREEN_WIDTH,
-        y: translationY.value / SCREEN_HEIGHT,
+        x: translationX.value / containerW,
+        y: translationY.value / containerH,
       });
     });
 
@@ -94,6 +105,7 @@ function DraggableOverlayItem({
     <Animated.View
       style={[
         styles.overlayItemContainer,
+        { maxWidth: Math.max(120, containerW - 40) },
         animatedStyle,
         isSelected && styles.selectedBorder,
       ]}
@@ -123,8 +135,9 @@ function DraggableOverlayItem({
         style={[
           styles.overlayItemContainer,
           {
-            left: item.x * SCREEN_WIDTH,
-            top: item.y * SCREEN_HEIGHT,
+            left: item.x * containerW,
+            top: item.y * containerH,
+            maxWidth: Math.max(120, containerW - 40),
             transform: [{ scale: item.scale || 1 }],
           },
         ]}
@@ -158,13 +171,27 @@ export function ClipOverlayView({
   onSelectItem,
   selectedItemId,
 }: ClipOverlayViewProps) {
+  const [containerSize, setContainerSize] = useState({
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
+  });
+
   if (!overlays || Array.isArray(overlays)) return null;
 
   const filter = overlays.filter || 'natural';
   const items = Array.isArray(overlays.items) ? overlays.items : [];
 
   return (
-    <View style={styles.root} pointerEvents={editable ? 'box-none' : 'none'}>
+    <View
+      style={styles.root}
+      pointerEvents={editable ? 'box-none' : 'none'}
+      onLayout={(e: LayoutChangeEvent) => {
+        const { width, height } = e.nativeEvent.layout;
+        if (width > 0 && height > 0) {
+          setContainerSize({ width, height });
+        }
+      }}
+    >
       {/* ─── Filter Overlay Layer ────────────────────────────────────────── */}
       {filter === 'warm' && (
         <View style={[StyleSheet.absoluteFill, styles.warmOverlay]} pointerEvents="none" />
@@ -182,6 +209,7 @@ export function ClipOverlayView({
           onUpdate={onUpdateItem}
           onSelect={onSelectItem}
           isSelected={selectedItemId === item.id}
+          containerSize={containerSize}
         />
       ))}
     </View>
@@ -209,7 +237,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     alignSelf: 'flex-start',
     zIndex: 20,
-    maxWidth: SCREEN_WIDTH - 40,
   },
   selectedBorder: {
     borderWidth: 1,
@@ -248,4 +275,3 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
   },
 });
-

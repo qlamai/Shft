@@ -107,8 +107,9 @@ export default function PostedScreen() {
 
   // Calculate moments and duration
   const momentsCount = clips?.length ?? 0;
-  const totalDurationSec =
-    clips?.reduce((acc, c) => acc + (c.duration_sec ?? 0), 0) ?? 0;
+  const totalDurationSec = Math.round(
+    clips?.reduce((acc, c) => acc + (c.duration_sec ?? 0), 0) ?? 0,
+  );
 
   const minutes = Math.floor(totalDurationSec / 60);
   const seconds = totalDurationSec % 60;

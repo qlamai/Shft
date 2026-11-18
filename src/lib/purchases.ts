@@ -182,6 +182,18 @@ export async function purchaseSubscriptionPackage(
   }
 }
 
+/** Log out user from Purchases */
+export async function logOutPurchases(): Promise<void> {
+  if (isExpoGo || !PurchasesModule || !isConfigured) {
+    return;
+  }
+  try {
+    await PurchasesModule.logOut();
+  } catch (err) {
+    console.warn('[Purchases] logOut error:', err);
+  }
+}
+
 /** Restore existing purchases */
 export async function restoreSubscriptionPurchases(): Promise<{
   success: boolean;
