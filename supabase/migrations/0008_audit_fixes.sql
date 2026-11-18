@@ -1,13 +1,6 @@
 -- =========================================================
 -- supabase/migrations/0008_audit_fixes.sql
--- Audit Fixes (Items 32-35):
--- - Drop permissive storage & subscription policies
--- - Revoke dev/seed functions
--- - Scoped storage.objects policies using try_uuid()
--- - Enforce block filtering in vlogs, comments, replies RLS
--- - Tighten group owner update, clip update, recap insert, video_jobs insert
--- - Search_path on RPCs, row-lock in join_group, streak freeze fix, raw_purged_at
--- - Store use_magic_cut in post_vlog
+-- Audit Fixes (Items 32-35)
 -- =========================================================
 
 -- 1. Helper function to safely parse UUIDs without throwing cast exceptions
@@ -30,8 +23,7 @@ drop policy if exists "members can update own clips" on storage.objects;
 drop policy if exists "insert own subscription" on public.subscriptions;
 drop policy if exists "update own subscription" on public.subscriptions;
 
--- Revoke dangerous dev/seed functions from client roles
-revoke execute on function public.set_dev_subscription(text, int) from public, authenticated, anon;
+-- Revoke seed function from client roles
 revoke execute on function public.seed_daily_prompts(jsonb) from public, authenticated, anon;
 
 -- 3. Scoped storage.objects policies using try_uuid()
@@ -39,14 +31,21 @@ drop policy if exists "watch clips" on storage.objects;
 create policy "watch clips" on storage.objects
   for select to authenticated using (
     bucket_id = 'clips'
-    and exists (
-      select 1 from public.daily_picks dp
-      where dp.id = public.try_uuid((storage.foldername(name))[2])
-        and dp.group_id = public.try_uuid((storage.foldername(name))[1])
-        and (
-          dp.user_id = auth.uid()
-          or (dp.status = 'posted' and public.is_member(dp.group_id))
-        )
+    and (
+      (storage.foldername(name))[1] = 'music'
+      or (
+        (storage.foldername(name))[2] = 'recaps'
+        and public.is_member(public.try_uuid((storage.foldername(name))[1]))
+      )
+      or exists (
+        select 1 from public.daily_picks dp
+        where dp.id = public.try_uuid((storage.foldername(name))[2])
+          and dp.group_id = public.try_uuid((storage.foldername(name))[1])
+          and (
+            dp.user_id = auth.uid()
+            or (dp.status = 'posted' and public.is_member(dp.group_id))
+          )
+      )
     )
   );
 
@@ -130,7 +129,6 @@ as $$
   );
 $$;
 
--- vlogs
 drop policy if exists "members read vlogs" on public.vlogs;
 create policy "members read vlogs" on public.vlogs
   for select to authenticated using (
@@ -138,7 +136,6 @@ create policy "members read vlogs" on public.vlogs
     and not public.is_blocked(auth.uid(), user_id)
   );
 
--- comments
 drop policy if exists "members read comments" on public.comments;
 create policy "members read comments" on public.comments
   for select to authenticated using (
@@ -146,6 +143,7 @@ create policy "members read comments" on public.comments
       select 1 from public.vlogs v
       where v.id = vlog_id
         and public.is_member(v.group_id)
+        and not public.is_blocked(auth.uid(), v.user_id)
     )
     and not public.is_blocked(auth.uid(), user_id)
   );
@@ -162,7 +160,6 @@ create policy "members comment" on public.comments
     )
   );
 
--- replies
 drop policy if exists "members read replies" on public.replies;
 create policy "members read replies" on public.replies
   for select to authenticated using (
@@ -170,6 +167,7 @@ create policy "members read replies" on public.replies
       select 1 from public.vlogs v
       where v.id = vlog_id
         and public.is_member(v.group_id)
+        and not public.is_blocked(auth.uid(), v.user_id)
     )
     and not public.is_blocked(auth.uid(), user_id)
   );
@@ -243,7 +241,8 @@ create policy "members queue ai jobs" on public.video_jobs
     )
   );
 
--- 6. search_path = public on RPCs
+-- 6. Drop & recreate RPCs with search_path = public and updated return types
+drop function if exists public.is_group_plus(uuid);
 create or replace function public.is_group_plus(p_group_id uuid)
 returns boolean
 language plpgsql
@@ -275,6 +274,7 @@ begin
 end;
 $$;
 
+drop function if exists public.set_group_boost(uuid, boolean);
 create or replace function public.set_group_boost(
   p_group_id uuid,
   p_boost boolean
@@ -295,7 +295,6 @@ begin
     raise exception 'Not authenticated';
   end if;
 
-  -- Verify user has active plus subscription
   select plan, expires_at into v_plan, v_expires_at
   from public.subscriptions
   where user_id = v_user_id;
@@ -304,7 +303,6 @@ begin
     raise exception 'Only active shft+ subscribers can boost a group';
   end if;
 
-  -- Verify user is a member of the group
   select exists (
     select 1 from public.group_members
     where group_id = p_group_id and user_id = v_user_id
@@ -315,17 +313,14 @@ begin
   end if;
 
   if p_boost then
-    -- Clear boost from any previously boosted group by this user
     update public.groups
     set boosted_by = null
     where boosted_by = v_user_id;
 
-    -- Boost target group
     update public.groups
     set boosted_by = v_user_id
     where id = p_group_id;
   else
-    -- Remove boost if caller was the booster
     update public.groups
     set boosted_by = null
     where id = p_group_id and boosted_by = v_user_id;
@@ -335,6 +330,7 @@ begin
 end;
 $$;
 
+drop function if exists public.set_dev_subscription(text, int);
 create or replace function public.set_dev_subscription(
   p_plan text,
   p_days int default 30
@@ -379,6 +375,8 @@ begin
 end;
 $$;
 
+revoke execute on function public.set_dev_subscription(text, int) from public, authenticated, anon;
+
 -- 7. Row lock in join_group
 create or replace function public.join_group(p_code text)
 returns uuid
@@ -396,6 +394,10 @@ begin
 
   if g_id is null then
     raise exception 'Invalid invite code';
+  end if;
+
+  if exists (select 1 from public.group_members where group_id = g_id and user_id = auth.uid()) then
+    return g_id;
   end if;
 
   select count(*) into member_count
@@ -431,8 +433,8 @@ begin
     insert into public.group_streaks (group_id, current, best, freezes_left, last_posted_date, updated_at)
     values (r.group_id, 0, 0, 1, null, now())
     on conflict (group_id) do update set
-      current = case when public.group_streaks.freezes_left > 0 then public.group_streaks.current else 0 end,
-      freezes_left = case when public.group_streaks.freezes_left > 0 then public.group_streaks.freezes_left - 1 else 0 end,
+      current = case when public.group_streaks.current > 0 and public.group_streaks.freezes_left > 0 then public.group_streaks.current else 0 end,
+      freezes_left = case when public.group_streaks.current > 0 and public.group_streaks.freezes_left > 0 then public.group_streaks.freezes_left - 1 else public.group_streaks.freezes_left end,
       updated_at = now();
   end loop;
 end;
@@ -442,7 +444,9 @@ $$;
 alter table public.vlogs
   add column if not exists raw_purged_at timestamptz default null;
 
--- 10. Update post_vlog to store p_use_magic_cut
+-- 10. Drop old 2-arg signature and create 3-arg post_vlog with p_use_magic_cut
+drop function if exists public.post_vlog(uuid, text);
+drop function if exists public.post_vlog(uuid, text, boolean);
 create or replace function public.post_vlog(
   p_pick_id uuid,
   p_caption text default null,
@@ -456,7 +460,7 @@ declare
   pick public.daily_picks;
   new_vlog_id uuid;
 begin
-  select * into pick from public.daily_picks where id = p_pick_id;
+  select * into pick from public.daily_picks where id = p_pick_id for update;
 
   if pick.id is null or pick.user_id <> auth.uid() then
     raise exception 'Not your pick';
