@@ -149,6 +149,10 @@ function escapeDrawText(text: string): string {
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
     .replace(/:/g, '\\:')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
     .replace(/%/g, '%%');
 }
 
@@ -248,7 +252,7 @@ export async function normalizeClip(options: NormalizeOptions): Promise<void> {
     if (musicStartSec > 0) {
       inputs.push('-ss', String(musicStartSec));
     }
-    inputs.push('-i', musicAudioPath);
+    inputs.push('-stream_loop', '-1', '-i', musicAudioPath);
     musicInputIdx = nextInputIdx++;
   }
 
@@ -388,7 +392,8 @@ export async function createShareVideo(
   endcardPath: string,
   outputPath: string,
   tempDir: string,
-  subtitlesVttPath?: string | null
+  subtitlesVttPath?: string | null,
+  isHd: boolean = false
 ): Promise<void> {
   const watermarkedVlog = path.join(tempDir, 'watermarked_vlog.mp4');
   const endcardVideo = path.join(tempDir, 'endcard_clip.mp4');
@@ -436,6 +441,9 @@ export async function createShareVideo(
   }
 
   // Step 2: Render 1.5s end card clip with silent audio
+  const endcardScale = isHd ? 'scale=1080:1920,setsar=1,fps=30' : 'scale=720:1280,setsar=1,fps=30';
+  const endcardBitrate = isHd ? '4500k' : '2000k';
+
   await execFFmpeg([
     '-y',
     '-loop', '1',
@@ -444,8 +452,9 @@ export async function createShareVideo(
     '-f', 'lavfi',
     '-t', '1.5',
     '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
-    '-vf', 'scale=720:1280,setsar=1,fps=30',
+    '-vf', endcardScale,
     '-c:v', 'libx264',
+    '-b:v', endcardBitrate,
     '-preset', 'veryfast',
     '-crf', '26',
     '-c:a', 'aac',

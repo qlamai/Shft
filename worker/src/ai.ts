@@ -341,16 +341,24 @@ export async function processSubtitlesJob(job: VideoJob, tempDir: string): Promi
 export async function processRecapJob(job: VideoJob, tempDir: string): Promise<string> {
   if (!job.group_id) throw new Error('recap job missing group_id');
 
+  const recapKind =
+    ((job as unknown as { payload?: { kind?: string } })?.payload?.kind as
+      | 'weekly'
+      | 'yearly'
+      | 'on_this_day'
+      | undefined) || 'weekly';
+
   const { data: latestRecap } = await supabase
     .from('group_recaps')
     .select('*')
     .eq('group_id', job.group_id)
+    .eq('kind', recapKind)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
 
   const sinceIso = new Date(
-    Date.now() - (latestRecap?.kind === 'yearly' ? 365 : 7) * 24 * 60 * 60 * 1000
+    Date.now() - (recapKind === 'yearly' ? 365 : 7) * 24 * 60 * 60 * 1000
   ).toISOString();
 
   const { data: vlogs } = await supabase

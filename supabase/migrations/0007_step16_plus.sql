@@ -160,7 +160,7 @@ select
         url := 'https://aiqcxtixbbrmboowrxyg.supabase.co/functions/v1/storage-lifecycle',
         headers := jsonb_build_object(
           'Content-Type', 'application/json',
-          'x-cron-secret', 'aee7eda38b7226d5959d213a9457499ec0f907c30c32d2dc3ba7bf655103d38f'
+          'x-cron-secret', coalesce((select decrypted_secret from vault.decrypted_secrets where name = 'cron_secret' limit 1), '')
         ),
         body := '{}'::jsonb
       ) as request_id;

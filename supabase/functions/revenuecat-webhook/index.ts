@@ -24,16 +24,21 @@ Deno.serve(async (req) => {
 
   // 1. Verify Authorization Header against REVENUECAT_WEBHOOK_SECRET
   const expectedSecret = Deno.env.get('REVENUECAT_WEBHOOK_SECRET');
-  if (expectedSecret) {
-    const authHeader = req.headers.get('Authorization') ?? req.headers.get('authorization');
-    const providedSecret = authHeader?.replace(/^Bearer\s+/i, '').trim();
+  if (!expectedSecret) {
+    return new Response(JSON.stringify({ error: 'Webhook secret not configured' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
 
-    if (!providedSecret || providedSecret !== expectedSecret.trim()) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
+  const authHeader = req.headers.get('Authorization') ?? req.headers.get('authorization');
+  const providedSecret = authHeader?.replace(/^Bearer\s+/i, '').trim();
+
+  if (!providedSecret || providedSecret !== expectedSecret.trim()) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   let payload: RevenueCatPayload;

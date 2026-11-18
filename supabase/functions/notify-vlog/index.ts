@@ -100,7 +100,20 @@ Deno.serve(async (req) => {
       .filter((m) => !m.muted)
       .map((m) => m.user_id as string);
 
-    const memberIds = await filterQuietHoursRecipients(adminClient, activeMemberIds);
+    // Query blocks involving author
+    const { data: blocks } = await adminClient
+      .from('blocks')
+      .select('blocker_id, blocked_id')
+      .or(`blocker_id.eq.${user.id},blocked_id.eq.${user.id}`);
+
+    const blockedUserIds = new Set<string>();
+    for (const b of blocks ?? []) {
+      if (b.blocker_id === user.id) blockedUserIds.add(b.blocked_id);
+      if (b.blocked_id === user.id) blockedUserIds.add(b.blocker_id);
+    }
+
+    const unblockedMemberIds = activeMemberIds.filter((id) => !blockedUserIds.has(id));
+    const memberIds = await filterQuietHoursRecipients(adminClient, unblockedMemberIds);
 
     if (membersError || memberIds.length === 0) {
       return new Response(

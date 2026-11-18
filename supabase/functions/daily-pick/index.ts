@@ -131,6 +131,11 @@ Deno.serve(async (req) => {
         continue;
       }
 
+      // Skip creating a pick if today's deadline has already passed
+      if (new Date(buildDeadlineISO(todayDate, deadlineHour, tz)).getTime() <= now.getTime()) {
+        continue;
+      }
+
       // Skip if a pick already exists for this group's local date
       const { data: existingPick } = await supabase
         .from('daily_picks')

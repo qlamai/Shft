@@ -156,6 +156,22 @@ Deno.serve(async (req) => {
           : `${actorName} reacted with a selfie.`;
     }
 
+    // Filter out users who blocked or are blocked by the actor
+    if (candidateUserIds.length > 0) {
+      const { data: blocks } = await adminClient
+        .from('blocks')
+        .select('blocker_id, blocked_id')
+        .or(`blocker_id.eq.${user.id},blocked_id.eq.${user.id}`);
+
+      const blockedUserIds = new Set<string>();
+      for (const b of blocks ?? []) {
+        if (b.blocker_id === user.id) blockedUserIds.add(b.blocked_id);
+        if (b.blocked_id === user.id) blockedUserIds.add(b.blocker_id);
+      }
+
+      candidateUserIds = candidateUserIds.filter((id) => !blockedUserIds.has(id));
+    }
+
     const eligibleUserIds = await filterQuietHoursRecipients(
       adminClient,
       candidateUserIds,

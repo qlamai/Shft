@@ -3,7 +3,11 @@
 // Sends "Today, it's you." or "{PasserName} passed their turn to you in {GroupName}."
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.48.1';
-import { sendPushNotifications, type PushMessage } from '../_shared/push.ts';
+import {
+  sendPushNotifications,
+  filterQuietHoursRecipients,
+  type PushMessage,
+} from '../_shared/push.ts';
 
 interface NotifyPickedRequest {
   pickId?: string;
@@ -95,28 +99,42 @@ Deno.serve(async (req) => {
       notifBody = `${passerName} passed their turn to you in ${groupName}.`;
     }
 
+    // Query blocks involving the actor
+    const { data: blocks } = await adminClient
+      .from('blocks')
+      .select('blocker_id, blocked_id')
+      .or(`blocker_id.eq.${user.id},blocked_id.eq.${user.id}`);
+
+    const blockedUserIds = new Set<string>();
+    for (const b of blocks ?? []) {
+      if (b.blocker_id === user.id) blockedUserIds.add(b.blocked_id);
+      if (b.blocked_id === user.id) blockedUserIds.add(b.blocker_id);
+    }
+
     const pushMessages: PushMessage[] = [];
 
-    // Always notify the newly picked person
-    const { data: pickedToken } = await adminClient
-      .from('push_tokens')
-      .select('token')
-      .eq('user_id', pick.user_id)
-      .maybeSingle();
+    // Notify the newly picked person (if not blocked with caller)
+    if (!blockedUserIds.has(pick.user_id)) {
+      const { data: pickedToken } = await adminClient
+        .from('push_tokens')
+        .select('token')
+        .eq('user_id', pick.user_id)
+        .maybeSingle();
 
-    if (pickedToken?.token) {
-      pushMessages.push({
-        to: pickedToken.token,
-        sound: 'default',
-        title: 'Today, it’s you.',
-        body: notifBody,
-        data: {
-          type: 'daily_pick',
-          groupId: pick.group_id,
-          pickId: pick.id,
-          url: `/reveal/${pick.id}`,
-        },
-      });
+      if (pickedToken?.token) {
+        pushMessages.push({
+          to: pickedToken.token,
+          sound: 'default',
+          title: 'Today, it’s you.',
+          body: notifBody,
+          data: {
+            type: 'daily_pick',
+            groupId: pick.group_id,
+            pickId: pick.id,
+            url: `/reveal/${pick.id}`,
+          },
+        });
+      }
     }
 
     // Also notify non-muted group members who is filming today
@@ -136,27 +154,30 @@ Deno.serve(async (req) => {
 
     const otherIds = (members ?? [])
       .map((m) => m.user_id as string)
-      .filter((id) => id !== passerUserId);
+      .filter((id) => id !== passerUserId && !blockedUserIds.has(id));
 
     if (otherIds.length > 0) {
-      const { data: otherTokens } = await adminClient
-        .from('push_tokens')
-        .select('token')
-        .in('user_id', otherIds);
+      const eligibleOtherIds = await filterQuietHoursRecipients(adminClient, otherIds);
+      if (eligibleOtherIds.length > 0) {
+        const { data: otherTokens } = await adminClient
+          .from('push_tokens')
+          .select('token')
+          .in('user_id', eligibleOtherIds);
 
-      for (const t of otherTokens ?? []) {
-        pushMessages.push({
-          to: t.token as string,
-          sound: 'default',
-          title: groupName,
-          body: `Today, ${pickedName} is filming their day.`,
-          data: {
-            type: 'group_pick',
-            groupId: pick.group_id,
-            pickId: pick.id,
-            url: `/group/${pick.group_id}`,
-          },
-        });
+        for (const t of otherTokens ?? []) {
+          pushMessages.push({
+            to: t.token as string,
+            sound: 'default',
+            title: groupName,
+            body: `Today, ${pickedName} is filming their day.`,
+            data: {
+              type: 'group_pick',
+              groupId: pick.group_id,
+              pickId: pick.id,
+              url: `/group/${pick.group_id}`,
+            },
+          });
+        }
       }
     }
 
