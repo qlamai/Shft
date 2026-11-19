@@ -123,7 +123,8 @@
       ],
       "expo-status-bar",
       "expo-web-browser",
-      "expo-asset"
+      "expo-asset",
+      "./plugins/withCropSaveLabel.js"
     ],
     "scheme": "shft",
     "experiments": {

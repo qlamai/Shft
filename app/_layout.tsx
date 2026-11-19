@@ -64,8 +64,16 @@ class RootErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundar
     SplashScreen.hideAsync().catch(() => {});
   }
 
-  handleReload = () => {
-    this.setState({ hasError: false, error: null });
+  handleReload = async () => {
+    try {
+      if (Updates.isEnabled) {
+        await Updates.reloadAsync();
+      } else {
+        this.setState({ hasError: false, error: null });
+      }
+    } catch {
+      this.setState({ hasError: false, error: null });
+    }
   };
 
   render() {
@@ -76,8 +84,8 @@ class RootErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundar
           <Text style={errorBoundaryStyles.message}>
             {this.state.error?.message || 'An unexpected startup error occurred.'}
           </Text>
-          <Pressable style={errorBoundaryStyles.button} onPress={this.handleReload}>
-            <Text style={errorBoundaryStyles.buttonText}>Reload</Text>
+          <Pressable style={errorBoundaryStyles.button} onPress={() => { void this.handleReload(); }}>
+            <Text style={errorBoundaryStyles.buttonText}>Reload App</Text>
           </Pressable>
         </View>
       );
@@ -295,24 +303,26 @@ export default function RootLayout() {
               <StatusBar style="light" />
               <OfflineBar />
               <AuthWatcher />
-              <Stack
-                screenOptions={{
-                  headerShown: false,
-                  contentStyle: { backgroundColor: Colors.black },
-                  animation: 'fade',
-                }}
-              >
-                <Stack.Screen name="index" options={{ headerShown: false }} />
-                <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-                <Stack.Screen
-                  name="dev/gallery"
-                  options={{
+              <RootErrorBoundary>
+                <Stack
+                  screenOptions={{
                     headerShown: false,
-                    animation: 'slide_from_right',
+                    contentStyle: { backgroundColor: Colors.black },
+                    animation: 'fade',
                   }}
-                />
-              </Stack>
+                >
+                  <Stack.Screen name="index" options={{ headerShown: false }} />
+                  <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                  <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+                  <Stack.Screen
+                    name="dev/gallery"
+                    options={{
+                      headerShown: false,
+                      animation: 'slide_from_right',
+                    }}
+                  />
+                </Stack>
+              </RootErrorBoundary>
             </BottomSheetModalProvider>
           </QueryClientProvider>
         </SafeAreaProvider>
