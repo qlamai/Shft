@@ -8,7 +8,7 @@ import {
   ScrollView,
   Pressable,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
@@ -29,6 +29,7 @@ const USERNAME_REGEX = /^[a-z0-9_.]{3,20}$/;
 
 export default function SetupScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { mode } = useLocalSearchParams<{ mode?: string }>();
   const isEditMode = mode === 'edit';
   const queryClient = useQueryClient();
@@ -231,6 +232,16 @@ export default function SetupScreen() {
           {isEditMode && (
             <View style={styles.topBackRow}>
               <TextButton label="‹ Cancel" onPress={() => router.back()} />
+              <Pressable
+                onPress={handleSave}
+                disabled={saving}
+                hitSlop={12}
+                style={({ pressed }) => [pressed && { opacity: 0.6 }]}
+              >
+                <AppText variant="headline" style={styles.headerSaveText}>
+                  {saving ? '...' : 'Save'}
+                </AppText>
+              </Pressable>
             </View>
           )}
 
@@ -353,9 +364,9 @@ export default function SetupScreen() {
           <View style={{ flex: 1 }} />
 
           {/* Save Button */}
-          <View style={styles.footer}>
+          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 20) }]}>
             <PrimaryButton
-              label={isEditMode ? 'Save' : 'Done'}
+              label={isEditMode ? 'Save changes' : 'Done'}
               loading={saving}
               disabled={saving}
               onPress={handleSave}
@@ -390,7 +401,14 @@ const styles = StyleSheet.create({
   },
   topBackRow: {
     marginBottom: -Spacing.m,
-    alignItems: 'flex-start',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    width: '100%',
+  },
+  headerSaveText: {
+    color: Colors.textPrimary,
+    fontWeight: '700',
   },
   header: {
     gap: Spacing.xs,

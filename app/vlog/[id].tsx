@@ -1262,13 +1262,11 @@ export default function VlogScreen() {
             )}
           </View>
 
-          <View style={styles.endCardBottom}>
+          <View style={[styles.endCardBottom, { paddingBottom: Math.max(insets.bottom, 16) }]}>
             <PrimaryButton label="Watch Again" onPress={handleRestartVlog} />
-            {isMe && (
-              <View style={{ marginTop: Spacing.s, alignItems: 'center' }}>
-                <TextButton label="Share" onPress={handleShare} />
-              </View>
-            )}
+            <View style={{ marginTop: Spacing.s, alignItems: 'center' }}>
+              <TextButton label="Share" onPress={handleShare} />
+            </View>
           </View>
         </SafeAreaView>
       ) : (
@@ -1350,34 +1348,37 @@ export default function VlogScreen() {
                   </AppText>
                 </Pressable>
 
-                {isMe ? (
-                  <>
-                    <Pressable
-                      onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
-                      onPress={() => {
-                        void Haptics.selectionAsync().catch(() => {});
-                        pauseAllMedia();
-                        viewersSheetRef.current?.present();
-                      }}
-                      style={styles.seenBadge}
-                    >
-                      <Feather name="eye" size={14} color={Colors.textSecondary} />
-                      <AppText variant="caption" color="secondary" style={styles.seenText}>
-                        {viewers.length}
-                      </AppText>
-                    </Pressable>
+                {isMe && (
+                  <Pressable
+                    onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      pauseAllMedia();
+                      viewersSheetRef.current?.present();
+                    }}
+                    style={styles.seenBadge}
+                  >
+                    <Feather name="eye" size={14} color={Colors.textSecondary} />
+                    <AppText variant="caption" color="secondary" style={styles.seenText}>
+                      {viewers.length}
+                    </AppText>
+                  </Pressable>
+                )}
 
-                    <IconButton
-                      onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
-                      onPress={handleShare}
-                    >
-                      <Feather name="share" size={18} color={Colors.textPrimary} />
-                    </IconButton>
-                  </>
-                ) : (
+                {/* Share icon: always rendered when vlog is loaded */}
+                <IconButton
+                  onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                  onPress={handleShare}
+                  accessibilityLabel="Share vlog"
+                >
+                  <Feather name="share" size={18} color={Colors.textPrimary} />
+                </IconButton>
+
+                {!isMe && (
                   <IconButton
                     onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
                     onPress={handleOpenVlogModeration}
+                    accessibilityLabel="More options"
                   >
                     <Feather name="more-horizontal" size={20} color={Colors.textPrimary} />
                   </IconButton>
@@ -1867,11 +1868,16 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   authorGroup: {
+    flex: 1,
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.s,
+    marginRight: Spacing.s,
   },
   authorText: {
+    flex: 1,
+    flexShrink: 1,
     gap: 1,
   },
   authorSubRow: {
@@ -1885,6 +1891,7 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
   },
   headerRight: {
+    flexShrink: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.s,

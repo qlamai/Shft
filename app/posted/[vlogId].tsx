@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import Animated, {
   useSharedValue,
@@ -79,6 +79,7 @@ function AnimatedCheckmark() {
 
 export default function PostedScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { vlogId } = useLocalSearchParams<{ vlogId: string }>();
   const [localToast, setLocalToast] = useState<string | null>(null);
 
@@ -143,7 +144,7 @@ export default function PostedScreen() {
         </View>
       </View>
 
-      <View style={styles.bottomBlock}>
+      <View style={[styles.bottomBlock, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         <PrimaryButton
           label="Done"
           onPress={() => router.replace('/(tabs)')}
@@ -248,5 +249,7 @@ const styles = StyleSheet.create({
   shareButtonWrapper: {
     marginTop: Spacing.s,
     alignItems: 'center',
+    minHeight: 48,
+    justifyContent: 'center',
   },
 });
