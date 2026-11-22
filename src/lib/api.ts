@@ -1617,43 +1617,60 @@ export async function getOnThisDay(): Promise<OnThisDayEntry[]> {
 // STEP 14: SOCIAL LAYER (CONTACTS DISCOVERY, REPLIES, MENTIONS, QUIET HOURS)
 // =========================================================
 
-/**
- * Normalize a raw phone string to E.164 format.
- * Defaults 10-digit Indian numbers (and 0-prefixed 11-digit numbers) to +91.
- */
-export function normalizePhoneToE164(
-  rawPhone: string,
-  defaultCountryPrefix = '+91',
-): string | null {
-  const trimmed = rawPhone.trim();
-  if (!trimmed) return null;
+import {
+  normalizePhoneToE164,
+  hashPhoneE164,
+  normalizeAndHashPhone,
+  isValidPhone,
+} from '@/lib/phoneHash';
 
-  const hasPlus = trimmed.startsWith('+');
-  const digits = trimmed.replace(/\D/g, '');
-  if (digits.length < 8 || digits.length > 15) return null;
+export {
+  normalizePhoneToE164,
+  hashPhoneE164,
+  normalizeAndHashPhone,
+  isValidPhone,
+};
 
-  if (hasPlus) {
-    return `+${digits}`;
+export async function saveMyPhoneHash(
+  phoneHash: string,
+  discoverable = true,
+): Promise<void> {
+  const user = await getSessionUser();
+  if (!user) raise('Not signed in.');
+
+  const { error } = await supabase
+    .from('contact_hashes')
+    .upsert(
+      {
+        user_id: user.id,
+        phone_hash: phoneHash,
+        discoverable,
+      },
+      { onConflict: 'user_id' },
+    );
+
+  if (error) {
+    if (
+      error.code === '23505' ||
+      error.message?.includes('23505') ||
+      error.message?.toLowerCase().includes('unique')
+    ) {
+      raise('This phone number is already linked to another account.');
+    }
+    raise(error.message);
   }
-
-  // Strip domestic trunk 0 (e.g. 09876543210 -> 9876543210)
-  const national = digits.length === 11 && digits.startsWith('0') ? digits.slice(1) : digits;
-
-  // If already starts with 91 and length is 12 (91 + 10 digits)
-  if (national.length === 12 && national.startsWith('91')) {
-    return `+${national}`;
-  }
-
-  if (national.length === 10) {
-    return `${defaultCountryPrefix}${national}`;
-  }
-
-  return `${defaultCountryPrefix}${national}`;
 }
 
-/** Hash an E.164 phone number locally using SHA-256. Never sends raw numbers to server. */
-export async function hashPhoneE164(e164Phone: string): Promise<string> {
-  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, e164Phone);
+export async function removeMyPhoneHash(): Promise<void> {
+  const user = await getSessionUser();
+  if (!user) raise('Not signed in.');
+
+  const { error } = await supabase
+    .from('contact_hashes')
+    .delete()
+    .eq('user_id', user.id);
+
+  if (error) raise(error.message);
 }
 
 export async function getMyContactDiscoverability(): Promise<{
@@ -1684,22 +1701,30 @@ export async function setMyContactDiscoverability(
 
   if (discoverable) {
     const phoneSource = rawPhone || user.phone || '';
-    const e164 = normalizePhoneToE164(phoneSource);
-    if (!e164) {
+    if (phoneSource) {
+      const e164 = normalizePhoneToE164(phoneSource);
+      if (!e164) {
+        raise('Enter a valid phone number so friends can find you.');
+      }
+      const phoneHash = await hashPhoneE164(e164);
+      await saveMyPhoneHash(phoneHash, true);
+      return;
+    }
+
+    const { data: existing } = await supabase
+      .from('contact_hashes')
+      .select('phone_hash')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (!existing?.phone_hash) {
       raise('Enter a valid phone number so friends can find you.');
     }
-    const phoneHash = await hashPhoneE164(e164);
 
     const { error } = await supabase
       .from('contact_hashes')
-      .upsert(
-        {
-          user_id: user.id,
-          phone_hash: phoneHash,
-          discoverable: true,
-        },
-        { onConflict: 'user_id' },
-      );
+      .update({ discoverable: true })
+      .eq('user_id', user.id);
 
     if (error) raise(error.message);
     return;

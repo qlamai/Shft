@@ -16,11 +16,20 @@ import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { Haptics } from '@/lib/haptics';
 
+import { Feather } from '@expo/vector-icons';
 import { AppText } from '@/components/AppText';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { TextButton } from '@/components/TextButton';
 import { Toast } from '@/components/Toast';
-import { uploadAvatar, upsertMyProfile, isUsernameAvailable } from '@/lib/api';
+import { normalizePhoneToE164, hashPhoneE164 } from '@/lib/phoneHash';
+import {
+  uploadAvatar,
+  upsertMyProfile,
+  isUsernameAvailable,
+  saveMyPhoneHash,
+  removeMyPhoneHash,
+  getMyContactDiscoverability,
+} from '@/lib/api';
 import { useMyProfile, profileKeys } from '@/hooks/useProfile';
 import { track } from '@/lib/analytics';
 import { Colors, Spacing, Radii } from '@/theme';
@@ -39,6 +48,26 @@ export default function SetupScreen() {
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [isThirteen, setIsThirteen] = useState(false);
+
+  // Phone discovery state
+  const [hasLinkedPhone, setHasLinkedPhone] = useState(false);
+  const [isChangingPhone, setIsChangingPhone] = useState(false);
+  const [phoneDigits, setPhoneDigits] = useState('');
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const removePhoneExplicitlyRef = useRef(false);
+
+  // Check if profile already has a linked phone hash
+  useEffect(() => {
+    let isMounted = true;
+    void getMyContactDiscoverability().then((status) => {
+      if (isMounted && status.hasHash) {
+        setHasLinkedPhone(true);
+      }
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   // Initialize existing profile in edit mode
   const initializedRef = useRef(false);
@@ -183,6 +212,20 @@ export default function SetupScreen() {
       return;
     }
 
+    // Optional phone validation: non-blocking when blank
+    const rawPhoneTrimmed = phoneDigits.trim();
+    let normalizedPhone: string | null = null;
+
+    if (rawPhoneTrimmed) {
+      normalizedPhone = normalizePhoneToE164(rawPhoneTrimmed, '+91');
+      if (!normalizedPhone) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        setPhoneError('Please enter a valid 10-digit phone number.');
+        setToastMessage('Please enter a valid 10-digit phone number, or leave it blank.');
+        return;
+      }
+    }
+
     if (saving) return;
     setSaving(true);
 
@@ -198,6 +241,14 @@ export default function SetupScreen() {
         avatar_url: finalAvatarUrl,
       });
 
+      // Handle optional phone hash linking
+      if (normalizedPhone) {
+        const phoneHash = await hashPhoneE164(normalizedPhone);
+        await saveMyPhoneHash(phoneHash, true);
+      } else if (removePhoneExplicitlyRef.current) {
+        await removeMyPhoneHash();
+      }
+
       void queryClient.invalidateQueries({ queryKey: profileKeys.me });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
@@ -211,7 +262,20 @@ export default function SetupScreen() {
         router.replace('/(auth)/permissions');
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Couldn’t save profile.';
+      console.warn('[SetupScreen] Save error:', err);
+      const isDuplicatePhone =
+        (err && typeof err === 'object' && 'code' in err && (err as { code: string }).code === '23505') ||
+        (err instanceof Error && (err.message.includes('23505') || err.message.toLowerCase().includes('already linked')));
+
+      const msg = isDuplicatePhone
+        ? 'This phone number is already linked to another account.'
+        : err instanceof Error
+          ? err.message
+          : 'Couldn’t save profile.';
+
+      if (isDuplicatePhone) {
+        setPhoneError('This phone number is already linked to another account.');
+      }
       setToastMessage(msg);
       setSaving(false);
     }
@@ -325,14 +389,116 @@ export default function SetupScreen() {
                 </AppText>
               )}
             </View>
+
+            <View style={styles.separator} />
+
+            {/* Optional Phone Section: either Linked Status Row or Phone Input */}
+            {hasLinkedPhone && !isChangingPhone ? (
+              <View style={styles.phoneLinkedRow}>
+                <View style={styles.phoneLinkedLeft}>
+                  <View style={styles.phoneBadge}>
+                    <Feather name="check" size={13} color={Colors.textPrimary} />
+                  </View>
+                  <View style={styles.phoneLinkedInfo}>
+                    <AppText variant="subhead" style={styles.phoneLinkedTitle}>
+                      Phone number linked
+                    </AppText>
+                    <AppText variant="caption" color="secondary">
+                      Hashed on device · Friends can find you
+                    </AppText>
+                  </View>
+                </View>
+                <View style={styles.phoneActions}>
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setIsChangingPhone(true);
+                      setPhoneDigits('');
+                      setPhoneError(null);
+                    }}
+                    hitSlop={8}
+                  >
+                    <AppText variant="subhead" style={styles.actionChangeText}>
+                      Change
+                    </AppText>
+                  </Pressable>
+                  <AppText variant="caption" color="secondary" style={styles.actionDot}>
+                    ·
+                  </AppText>
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      removePhoneExplicitlyRef.current = true;
+                      setHasLinkedPhone(false);
+                      setIsChangingPhone(false);
+                      setPhoneDigits('');
+                      setPhoneError(null);
+                      setToastMessage('Phone number unlinked.');
+                    }}
+                    hitSlop={8}
+                  >
+                    <AppText variant="subhead" style={styles.actionRemoveText}>
+                      Remove
+                    </AppText>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.formRow}>
+                <View style={styles.phonePrefixWrap}>
+                  <AppText variant="subhead" color="secondary" style={styles.phonePrefixText}>
+                    +91
+                  </AppText>
+                </View>
+                <TextInput
+                  style={styles.rowInput}
+                  value={phoneDigits}
+                  onChangeText={(val) => {
+                    setPhoneDigits(val);
+                    setPhoneError(null);
+                  }}
+                  placeholder="Phone number (optional)"
+                  placeholderTextColor={Colors.textSecondary}
+                  keyboardType="phone-pad"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={15}
+                />
+                {isChangingPhone && (
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setIsChangingPhone(false);
+                      setPhoneDigits('');
+                      setPhoneError(null);
+                    }}
+                    hitSlop={8}
+                  >
+                    <AppText variant="caption" color="secondary">
+                      Cancel
+                    </AppText>
+                  </Pressable>
+                )}
+              </View>
+            )}
           </View>
 
-          {/* Username Feedback Message */}
+          {/* Username / Phone Feedback Messages */}
           {usernameError && (
             <AppText variant="caption" style={styles.errorText}>
               {usernameError}
             </AppText>
           )}
+
+          {phoneError ? (
+            <AppText variant="caption" style={styles.errorText}>
+              {phoneError}
+            </AppText>
+          ) : !hasLinkedPhone || isChangingPhone ? (
+            <AppText variant="caption" color="secondary" style={styles.phoneHelperText}>
+              Optional — lets friends find you from their contacts. Phone numbers are hashed on your device.
+            </AppText>
+          ) : null}
 
           {/* Age Checkbox Row — hidden in edit mode */}
           {!isEditMode && (
@@ -500,6 +666,66 @@ const styles = StyleSheet.create({
     color: Colors.green,
     fontWeight: '700',
     marginLeft: Spacing.s,
+  },
+  phonePrefixWrap: {
+    marginRight: Spacing.s,
+    justifyContent: 'center',
+  },
+  phonePrefixText: {
+    fontSize: 17,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+  },
+  phoneHelperText: {
+    marginTop: -Spacing.m,
+    marginLeft: Spacing.xs,
+    lineHeight: 18,
+  },
+  phoneLinkedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.l,
+    paddingVertical: Spacing.m,
+    minHeight: 52,
+  },
+  phoneLinkedLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.m,
+  },
+  phoneBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: Colors.green,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  phoneLinkedInfo: {
+    flex: 1,
+  },
+  phoneLinkedTitle: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
+  },
+  phoneActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+    marginLeft: Spacing.s,
+  },
+  actionChangeText: {
+    color: Colors.textPrimary,
+    fontWeight: '600',
+  },
+  actionDot: {
+    color: Colors.textSecondary,
+  },
+  actionRemoveText: {
+    color: Colors.red,
+    fontWeight: '600',
   },
   errorText: {
     color: Colors.red,

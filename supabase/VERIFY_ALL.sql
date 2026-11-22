@@ -360,6 +360,9 @@ create policy "members read own subscription" on public.subscriptions
 drop policy if exists "insert own subscription" on public.subscriptions;
 drop policy if exists "update own subscription" on public.subscriptions;
 
+-- Ensure unique phone number hash on contact_hashes
+create unique index if not exists contact_hashes_phone_hash_idx on public.contact_hashes (phone_hash);
+
 -- Reload schema cache
 notify pgrst, 'reload schema';
 

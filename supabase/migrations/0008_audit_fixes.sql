@@ -484,3 +484,15 @@ begin
   return new_vlog_id;
 end;
 $$;
+
+-- =========================================================
+-- 9. Unique constraint on contact_hashes.phone_hash
+-- Ensures a phone number cannot be linked to multiple accounts
+-- =========================================================
+create unique index if not exists contact_hashes_phone_hash_idx on public.contact_hashes (phone_hash);
+
+-- =========================================================
+-- 9. Unique constraint on contact_hashes.phone_hash
+-- Ensures a phone number cannot be linked to multiple accounts
+-- =========================================================
+create unique index if not exists contact_hashes_phone_hash_idx on public.contact_hashes (phone_hash);

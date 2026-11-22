@@ -136,14 +136,15 @@ export default function VlogScreen() {
   const isMe = vlog?.user_id === myProfile?.id;
   const isVloggerBlocked = vlog ? blockedIds.includes(vlog.user_id) : false;
 
-  // Share hook (vlogger only)
+  // Share hook (available to author and viewers alike)
+  const shareClips = (signedClips && signedClips.length > 0) ? signedClips : clips;
   const {
     isPreparing,
     toastMessage: shareToast,
     clearToast: clearShareToast,
     handleShare: performShare,
     cancelShare,
-  } = useShareVlog(vlog, clips);
+  } = useShareVlog(vlog, shareClips);
 
   // Active clip index & playback state
   const [currentClipIndex, setCurrentClipIndex] = useState(0);
@@ -275,6 +276,15 @@ export default function VlogScreen() {
   const currentClipItem = clipList[currentClipIndex];
   const nextClipItem = clipList[currentClipIndex + 1];
 
+  // Whether sharing is available: vlog loaded and has either stitched_path or at least 1 clip
+  const canShare = Boolean(
+    vlog &&
+      (Boolean(vlog.stitched_path) ||
+        (clips && clips.length > 0) ||
+        (signedClips && signedClips.length > 0) ||
+        (clipList && clipList.length > 0)),
+  );
+
   // Calculate cumulative clip segments for stitched progress and seeks
   const clipSegments = useMemo(() => {
     const list = clips && clips.length > 0 ? clips : (clipList.map((sc) => sc.clip));
@@ -311,6 +321,7 @@ export default function VlogScreen() {
   const isSharingRef = useRef(false);
 
   const handleShare = useCallback(async () => {
+    if (!canShare) return;
     isSharingRef.current = true;
     try {
       player.pause();
@@ -329,7 +340,7 @@ export default function VlogScreen() {
         }
       }
     }
-  }, [player, performShare, isEnded]);
+  }, [canShare, player, performShare, isEnded]);
 
   const handleCancelShare = useCallback(() => {
     isSharingRef.current = false;
@@ -1186,7 +1197,8 @@ export default function VlogScreen() {
   }, [ccEnabled, subtitleCues, elapsedPlaybackSec]);
 
   // ─── Loading & Error States ────────────────────────────────────────────────
-  if (vlogLoading || clipsLoading || signedLoading) {
+  const isPlaybackMediaLoading = vlogLoading || (!vlog?.stitched_path && (clipsLoading || signedLoading));
+  if (isPlaybackMediaLoading) {
     return (
       <View style={styles.centerFallback}>
         <Skeleton width="100%" height={SCREEN_HEIGHT} borderRadius={0} />
@@ -1264,9 +1276,11 @@ export default function VlogScreen() {
 
           <View style={[styles.endCardBottom, { paddingBottom: Math.max(insets.bottom, 16) }]}>
             <PrimaryButton label="Watch Again" onPress={handleRestartVlog} />
-            <View style={{ marginTop: Spacing.s, alignItems: 'center' }}>
-              <TextButton label="Share" onPress={handleShare} />
-            </View>
+            {canShare && (
+              <View style={{ marginTop: Spacing.s, alignItems: 'center' }}>
+                <TextButton label="Share" onPress={handleShare} />
+              </View>
+            )}
           </View>
         </SafeAreaView>
       ) : (
@@ -1365,14 +1379,16 @@ export default function VlogScreen() {
                   </Pressable>
                 )}
 
-                {/* Share icon: always rendered when vlog is loaded */}
-                <IconButton
-                  onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
-                  onPress={handleShare}
-                  accessibilityLabel="Share vlog"
-                >
-                  <Feather name="share" size={18} color={Colors.textPrimary} />
-                </IconButton>
+                {/* Share icon: unconditionally rendered whenever vlog is loaded and canShare */}
+                {canShare && (
+                  <IconButton
+                    onPressIn={() => { lastHudTouchAtRef.current = Date.now(); }}
+                    onPress={handleShare}
+                    accessibilityLabel="Share vlog"
+                  >
+                    <Feather name="share" size={18} color={Colors.textPrimary} />
+                  </IconButton>
+                )}
 
                 {!isMe && (
                   <IconButton

@@ -18,6 +18,7 @@ import { Sheet } from '@/components/Sheet';
 import { Skeleton } from '@/components/Skeleton';
 import { Toast } from '@/components/Toast';
 import { FindFriendsModal } from '@/components/FindFriendsModal';
+import { normalizePhoneToE164 } from '@/lib/phoneHash';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMyProfile, profileKeys } from '@/hooks/useProfile';
 import { useSubscription } from '@/hooks/useSubscription';
@@ -260,18 +261,18 @@ export default function ProfileScreen() {
     const { data: { session } } = await supabase.auth.getSession();
     const authPhone = session?.user?.phone;
 
-    if (authPhone || hasHash) {
+    if (hasHash || authPhone) {
       setDiscoverable(true);
       try {
-        if (authPhone) {
-          await setMyContactDiscoverability(true, authPhone);
-          setHasHash(true);
-        } else {
+        if (hasHash) {
           const { error } = await supabase
             .from('contact_hashes')
             .update({ discoverable: true })
             .eq('user_id', session?.user?.id ?? '');
           if (error) throw new Error(error.message);
+        } else if (authPhone) {
+          await setMyContactDiscoverability(true, authPhone);
+          setHasHash(true);
         }
       } catch (err: unknown) {
         setDiscoverable(false);
@@ -280,16 +281,26 @@ export default function ProfileScreen() {
         );
       }
     } else {
+      // Profile has no phone hash yet -> prompt to enter phone number without turning toggle ON
+      setDiscoverable(false);
       setPhoneInput('');
       phoneSheetRef.current?.present();
     }
   };
 
   const handleConfirmPhoneDiscovery = async () => {
-    if (!phoneInput.trim() || savingPhone) return;
+    const rawTrimmed = phoneInput.trim();
+    if (!rawTrimmed || savingPhone) return;
+
+    const normalized = normalizePhoneToE164(rawTrimmed, '+91');
+    if (!normalized) {
+      setToastMessage('Please enter a valid 10-digit phone number.');
+      return;
+    }
+
     setSavingPhone(true);
     try {
-      await setMyContactDiscoverability(true, phoneInput);
+      await setMyContactDiscoverability(true, normalized);
       setDiscoverable(true);
       setHasHash(true);
       phoneSheetRef.current?.dismiss();
@@ -298,8 +309,16 @@ export default function ProfileScreen() {
       ).catch(() => {});
       setToastMessage('Friends with your number can now find you.');
     } catch (err: unknown) {
+      const isDuplicate =
+        (err && typeof err === 'object' && 'code' in err && (err as { code: string }).code === '23505') ||
+        (err instanceof Error && (err.message.includes('23505') || err.message.toLowerCase().includes('already linked')));
+
       setToastMessage(
-        err instanceof Error ? err.message : 'Enter a valid phone number.',
+        isDuplicate
+          ? 'This phone number is already linked to another account.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not link phone number.',
       );
     } finally {
       setSavingPhone(false);
@@ -608,7 +627,15 @@ export default function ProfileScreen() {
       </Sheet>
 
       {/* Phone Prompt Sheet for Contact Discovery */}
-      <Sheet ref={phoneSheetRef} snapPoints={['46%']}>
+      <Sheet
+        ref={phoneSheetRef}
+        snapPoints={['46%']}
+        onDismiss={() => {
+          if (!hasHash) {
+            setDiscoverable(false);
+          }
+        }}
+      >
         <View style={styles.phoneSheetBody}>
           <AppText variant="headline">Your phone number</AppText>
           <AppText variant="subhead" color="secondary" style={styles.phoneSheetSub}>

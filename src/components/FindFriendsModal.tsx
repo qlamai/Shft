@@ -17,9 +17,8 @@ import { TextButton } from './TextButton';
 import { GroupedList, ListRow } from './GroupedList';
 import { Toast } from './Toast';
 import { Haptics } from '@/lib/haptics';
+import { normalizePhoneToE164, hashPhoneE164 } from '@/lib/phoneHash';
 import {
-  normalizePhoneToE164,
-  hashPhoneE164,
   findFriendsByHashes,
   type DiscoveredFriend,
   type Group,
